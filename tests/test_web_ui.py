@@ -709,3 +709,7 @@ def test_workspace_reached_through_symlink_is_readable(tmp_path):
 
     with pytest.raises(ValueError):
         _safe_path(link, "../outside.txt")
+    from bb_code.web_ui import write_workspace_file
+
+    assert write_workspace_file(link, "pkg/mod.py", "x = 1\n")["path"] == "pkg/mod.py"
+    assert (real / "pkg" / "mod.py").read_text() == "x = 1\n"

@@ -505,7 +505,7 @@ def write_workspace_file(root: Path, rel_path: str, content: str) -> dict[str, s
     path = _safe_path(root, rel_path)
     if path.exists() and not path.is_file():
         raise ValueError("Path is not a file")
-    if path.name in SKIP_DIRS or any(part in SKIP_DIRS for part in path.relative_to(root).parts):
+    if path.name in SKIP_DIRS or any(part in SKIP_DIRS for part in path.relative_to(root.resolve()).parts):
         raise ValueError("Refusing to write skipped workspace path")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
