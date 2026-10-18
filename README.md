@@ -311,3 +311,26 @@ If Ollama is not running, bb-code prints a clear startup message and exits.
 If the configured model is missing, bb-code prints the `ollama pull ...` command to install it.
 
 If a model call times out, bb-code suggests using a smaller model or increasing `--timeout`.
+
+## Local models on a LAN host (tested)
+
+Agent mode was benchmarked on four tasks (bug fix, cross-file rename, feature + test, CI
+workflow edit) against models on a LAN Ollama host. With thinking off (the default for
+agent edits):
+
+| Model | Result | Notes |
+|---|---|---|
+| `qwen3.5-9b-64k` | 3/4, ~7–21 s per task | fastest; occasionally duplicates code on multi-edit renames |
+| `gemma4-e4b-64k` | 3/4, ~6–22 s per task | most reliable on renames; weaker at "code + test" features |
+| `qwen2.5:7b` | 1/4 | not recommended for agent edits (left the CI job it claimed to remove) |
+| `qwen3.5-9b-64k` with thinking | 2/4, 30–150 s | thinking hurts agent edits — keep it for planning |
+
+Settings that matter for local models:
+
+- `think_modes` (default `["plan"]`): Plan mode reasons before answering (timeout 15 min);
+  Agent/Debug/Hints stay fast. `think: true` / `BB_CODE_THINK=true` forces it everywhere.
+- `num_ctx` (default automatic): keeps a model's own context (e.g. 64k variants), else 16k.
+- Agent edits request JSON-constrained output, and multiple edits to one file are chained.
+
+Always review agent edits (and run your tests) before applying — small local models still
+make plausible-looking mistakes.

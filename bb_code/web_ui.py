@@ -1143,6 +1143,8 @@ Rules:
 - Prefer exact find/replace edits for small changes.
 - For insertions, use "find" as the nearby exact text and "replace" as that same text plus the insertion.
 - If a full file rewrite is truly needed, use "content" with the full replacement file content.
+- Do every part of the request. If it asks for changes in several files (e.g. code and its test),
+  return edits for each of those files — a partial change is a failed change.
 - Keep changes minimal and directly related to the user request. Do not include destructive changes.
 - If the request needs more than about 5 files changed, spans multiple services, or involves an
   architecture/design decision that should be reviewed before touching code, do NOT attempt edits.
