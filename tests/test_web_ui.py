@@ -713,3 +713,22 @@ def test_workspace_reached_through_symlink_is_readable(tmp_path):
 
     assert write_workspace_file(link, "pkg/mod.py", "x = 1\n")["path"] == "pkg/mod.py"
     assert (real / "pkg" / "mod.py").read_text() == "x = 1\n"
+
+
+def test_multiple_edits_to_one_file_are_chained_not_clobbered(tmp_path):
+    import json
+
+    from bb_code.web_ui import parse_edit_suggestions
+
+    (tmp_path / "cart.py").write_text("from shop.pricing import calc_total\n\nx = calc_total(items)\n")
+    raw = json.dumps({"status": "applied", "edits": [
+        {"path": "cart.py", "summary": "import", "find": "import calc_total",
+         "replace": "import compute_total"},
+        {"path": "cart.py", "summary": "call", "find": "x = calc_total(items)",
+         "replace": "x = compute_total(items)"},
+    ]})
+    edits = parse_edit_suggestions(tmp_path, raw)
+    assert len(edits) == 1
+    assert edits[0]["content"] == "from shop.pricing import compute_total\n\nx = compute_total(items)\n"
+    assert edits[0]["summary"] == "import; call"
+    assert edits[0]["original"].startswith("from shop.pricing import calc_total")

@@ -1289,7 +1289,10 @@ def parse_edit_suggestions(root: Path, raw: str) -> list[dict[str, str]]:
     edits = data.get("edits", [])
     if not isinstance(edits, list):
         return []
-    parsed: list[dict[str, str]] = []
+    # Several edits often target the same file (e.g. a rename touching an import and a
+    # call). Apply them in order on top of each other and return one entry per file —
+    # materializing each against the original made later edits silently undo earlier ones.
+    parsed: dict[str, dict[str, str]] = {}
     for edit in edits:
         if not isinstance(edit, dict):
             continue
@@ -1303,18 +1306,27 @@ def parse_edit_suggestions(root: Path, raw: str) -> list[dict[str, str]]:
             continue
         if not safe_path.exists() or not safe_path.is_file() or not _is_text_file(safe_path):
             continue
-        original = read_text_safely(safe_path, max_chars=200_000)
-        content = _materialize_edit_content(original, edit)
-        if content is None or _looks_like_truncated_replacement(original, content):
+        rel = relative(safe_path, root)
+        previous = parsed.get(rel)
+        original = previous["original"] if previous else read_text_safely(safe_path, max_chars=200_000)
+        current = previous["content"] if previous else original
+        content = _materialize_edit_content(current, edit)
+        if content is None or _looks_like_truncated_replacement(current, content):
             continue
-        entry = {"path": relative(safe_path, root), "summary": summary, "content": content, "original": original}
+        if previous:
+            previous["content"] = content
+            previous["summary"] = f"{previous['summary']}; {summary}"
+            previous.pop("find", None)  # a merged entry is applied by content
+            previous.pop("replace", None)
+            continue
+        entry = {"path": rel, "summary": summary, "content": content, "original": original}
         raw_find = edit.get("find")
         raw_replace = edit.get("replace")
         if isinstance(raw_find, str) and isinstance(raw_replace, str) and raw_find:
             entry["find"] = raw_find
             entry["replace"] = raw_replace
-        parsed.append(entry)
-    return parsed
+        parsed[rel] = entry
+    return list(parsed.values())
 
 
 def parse_edit_status(raw: str) -> tuple[str, list[str]]:
