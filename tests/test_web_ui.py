@@ -689,3 +689,23 @@ def test_chat_with_model_escalation_skipped_when_mode_already_uses_strong_provid
     assert "claude" not in content_lower
     assert "chatgpt" not in content_lower
     assert "narrow the request" in content_lower
+
+
+def test_workspace_reached_through_symlink_is_readable(tmp_path):
+    """Regression: files in a workspace whose path goes through a symlink (macOS /var,
+    /tmp, symlinked project folders) were all rejected as 'escaping' the workspace."""
+    from bb_code.web_ui import _safe_path, build_edit_suggestion_prompt, read_workspace_file
+
+    real = tmp_path / "real"
+    (real / "pkg").mkdir(parents=True)
+    (real / "pkg" / "mod.py").write_text("def calc_total():\n    return 1\n")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    data = read_workspace_file(link, "pkg/mod.py")
+    assert data["path"] == "pkg/mod.py" and "calc_total" in data["content"]
+    assert "def calc_total" in build_edit_suggestion_prompt(link, "rename", ["pkg/mod.py"])
+    import pytest
+
+    with pytest.raises(ValueError):
+        _safe_path(link, "../outside.txt")

@@ -45,4 +45,8 @@ def relative(path: Path, root: Path) -> str:
     try:
         return path.relative_to(root).as_posix()
     except ValueError:
+        pass
+    try:  # one side may be symlink-resolved (e.g. /var vs /private/var on macOS)
+        return path.resolve().relative_to(root.resolve()).as_posix()
+    except ValueError:
         return path.as_posix()

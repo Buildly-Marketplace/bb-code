@@ -185,3 +185,79 @@ def test_create_client_requires_base_url_for_openai_compatible() -> None:
         assert "base URL" in str(exc)
     else:
         raise AssertionError("Expected missing base URL to fail")
+
+
+class _Resp:
+    def __init__(self, data, status=200):
+        self._data, self.status_code, self.text = data, status, ""
+
+    def json(self):
+        return self._data
+
+
+def _fake_ollama(monkeypatch, models, show_params=""):
+    from bb_code import model_router
+
+    sent = {}
+
+    def fake_get(url, timeout=None):
+        return _Resp({"models": [{"name": m} for m in models]})
+
+    def fake_post(url, json=None, timeout=None):
+        if url.endswith("/api/show"):
+            return _Resp({"parameters": show_params})
+        sent.update(json)
+        return _Resp({"response": '{"status": "applied", "edits": []}'})
+
+    monkeypatch.setattr(model_router.requests, "get", fake_get)
+    monkeypatch.setattr(model_router.requests, "post", fake_post)
+    return sent
+
+
+def test_ollama_keeps_a_64k_models_own_context(monkeypatch):
+    from bb_code.model_router import OllamaClient
+
+    sent = _fake_ollama(monkeypatch, ["qwen3.5-9b-64k:latest"], "num_ctx 65536\ntop_k 20")
+    OllamaClient(model="qwen3.5-9b-64k:latest").generate("hi")
+    assert "num_ctx" not in sent["options"]  # never shrink the model's own 64k window
+    assert sent["think"] is False
+
+
+def test_ollama_defaults_to_16k_context_and_explicit_overrides(monkeypatch):
+    from bb_code.model_router import DEFAULT_NUM_CTX, OllamaClient
+
+    sent = _fake_ollama(monkeypatch, ["qwen3.5:9b"])
+    OllamaClient(model="qwen3.5:9b").generate("hi")
+    assert sent["options"]["num_ctx"] == DEFAULT_NUM_CTX == 16384
+    OllamaClient(model="qwen3.5:9b", num_ctx=32768, think=True).generate("hi")
+    assert sent["options"]["num_ctx"] == 32768 and sent["think"] is True
+
+
+def test_ollama_json_mode_and_latest_tag(monkeypatch):
+    from bb_code.model_router import OllamaClient, generate_json
+
+    sent = _fake_ollama(monkeypatch, ["gemma3:latest"])
+    client = OllamaClient(model="gemma3")
+    generate_json(client, "edits please")
+    assert sent["format"] == "json" and sent["model"] == "gemma3:latest"
+
+
+def test_generate_json_falls_back_for_clients_without_json_mode():
+    from bb_code.model_router import generate_json
+
+    class Plain:
+        def generate(self, prompt):
+            return "ok"
+
+    assert generate_json(Plain(), "x") == "ok"
+
+
+def test_settings_from_env(monkeypatch, tmp_path):
+    from bb_code.settings import resolve_settings
+
+    monkeypatch.setenv("BB_CODE_THINK", "true")
+    monkeypatch.setenv("BB_CODE_NUM_CTX", "32768")
+    s = resolve_settings(tmp_path)
+    assert s.think is True and s.num_ctx == 32768
+    cfg = s.provider_config()
+    assert cfg.think is True and cfg.num_ctx == 32768

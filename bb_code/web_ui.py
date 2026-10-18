@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .diagnostics import SelfDiagnosticEngine
 from .model_router import (
+    generate_json,
     SUPPORTED_PROVIDERS,
     AnthropicClient,
     ModelError,
@@ -1182,7 +1183,7 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
         status = "unable"
         notes: list[str] = []
         try:
-            edit_response = client.generate(edit_prompt)
+            edit_response = generate_json(client, edit_prompt)
             edits = parse_edit_suggestions(root, edit_response)
             status, notes = parse_edit_status(edit_response)
             if not edits and status not in {"needs_plan", "unable"}:
@@ -1191,7 +1192,7 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
                     "Return JSON only, no markdown, no prose.\n\n"
                     f"Draft response:\n{response}\n"
                 )
-                retry_response = client.generate(retry_prompt)
+                retry_response = generate_json(client, retry_prompt)
                 edits = parse_edit_suggestions(root, retry_response)
                 if edits:
                     status, notes = parse_edit_status(retry_response)
@@ -2230,8 +2231,12 @@ def _url_escape(value: str) -> str:
 
 
 def _safe_path(root: Path, rel_path: str) -> Path:
-    path = (root / rel_path).resolve()
-    if root not in [path, *path.parents]:
+    # Compare fully resolved paths on both sides: resolving only the file made every file
+    # "escape" a workspace reached through a symlink (macOS /var → /private/var, /tmp,
+    # symlinked project folders), so Agent mode silently saw no files at all.
+    real_root = root.resolve()
+    path = (real_root / rel_path).resolve()
+    if real_root not in [path, *path.parents]:
         raise ValueError("Path escapes workspace")
     return path
 

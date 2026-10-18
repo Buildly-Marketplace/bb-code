@@ -25,6 +25,12 @@ class AgentSettings:
     api_key_env_var: str = "OPENAI_API_KEY"
     model: str = DEFAULT_MODEL
     timeout_seconds: int = 120
+    # Ollama: let thinking models (qwen3/3.5, gemma4, deepseek-r1) reason before answering.
+    # Off by default — it is many times slower and agent edits don't need it.
+    think: bool = False
+    # Ollama context window. 0 = automatic: the model's own num_ctx if its Modelfile sets
+    # one (e.g. *-64k models), otherwise 16384.
+    num_ctx: int = 0
     # Optional per-provider overrides (base_url/model/api_key_env_var), keyed by
     # provider name. Only needed for a provider that isn't the default one above,
     # e.g. {"anthropic": {"model": "claude-opus-5"}}.
@@ -42,6 +48,8 @@ class AgentSettings:
             api_key_env_var=str(data.get("api_key_env_var", "OPENAI_API_KEY")),
             model=str(data.get("model", DEFAULT_MODEL)),
             timeout_seconds=int(data.get("timeout_seconds", 120)),
+            think=bool(data.get("think", False)),
+            num_ctx=int(data.get("num_ctx", 0) or 0),
             providers=_parse_providers(data.get("providers")),
             mode_providers=_parse_mode_providers(data.get("mode_providers")),
         )
@@ -57,6 +65,8 @@ class AgentSettings:
         timeout_seconds: int | None = None,
         providers: dict[str, dict[str, str]] | None = None,
         mode_providers: dict[str, str] | None = None,
+        think: bool | None = None,
+        num_ctx: int | None = None,
     ) -> "AgentSettings":
         return AgentSettings(
             provider=provider or self.provider,
@@ -65,6 +75,8 @@ class AgentSettings:
             api_key_env_var=api_key_env_var or self.api_key_env_var,
             model=model or self.model,
             timeout_seconds=timeout_seconds or self.timeout_seconds,
+            think=think if think is not None else self.think,
+            num_ctx=num_ctx if num_ctx is not None else self.num_ctx,
             providers=providers if providers is not None else self.providers,
             mode_providers=mode_providers if mode_providers is not None else self.mode_providers,
         )
@@ -98,6 +110,8 @@ class AgentSettings:
             model=model,
             api_key_env_var=api_key_env_var,
             timeout_seconds=self.timeout_seconds,
+            think=self.think,
+            num_ctx=self.num_ctx,
         )
 
     def provider_config_for_mode(self, mode: str) -> ProviderConfig:
@@ -144,6 +158,8 @@ def resolve_settings(
         api_key_env_var=os.getenv("BB_CODE_API_KEY_ENV_VAR"),
         model=model or os.getenv("BB_CODE_MODEL"),
         timeout_seconds=timeout_seconds or _env_int("BB_CODE_TIMEOUT_SECONDS"),
+        think=_env_bool("BB_CODE_THINK"),
+        num_ctx=_env_int("BB_CODE_NUM_CTX"),
     )
 
 
@@ -171,3 +187,10 @@ def _env_int(name: str) -> int | None:
         return int(raw)
     except ValueError:
         return None
+
+
+def _env_bool(name: str) -> bool | None:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return None
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
