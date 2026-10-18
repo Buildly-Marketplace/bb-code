@@ -123,3 +123,34 @@ def test_resolve_settings_preserves_mode_providers(tmp_path: Path) -> None:
 
     assert settings.mode_providers == {"agent": "anthropic"}
     assert settings.provider_config_for_mode("agent").provider == "anthropic"
+
+
+def test_planning_requests_think_but_agent_edits_do_not(tmp_path, monkeypatch):
+    from bb_code.settings import THINKING_TIMEOUT_SECONDS, AgentSettings
+
+    monkeypatch.delenv("BB_CODE_THINK", raising=False)
+    s = AgentSettings()
+    plan = s.provider_config_for_mode("plan")
+    agent = s.provider_config_for_mode("agent")
+    assert plan.think is True and plan.timeout_seconds >= THINKING_TIMEOUT_SECONDS
+    assert agent.think is False and agent.timeout_seconds == s.timeout_seconds
+
+
+def test_think_modes_configurable_and_global_think_wins():
+    from bb_code.settings import AgentSettings
+
+    s = AgentSettings.from_dict({"think_modes": ["debug", "bogus"]})
+    assert s.think_modes == ["debug"]
+    assert s.provider_config_for_mode("debug").think is True
+    assert s.provider_config_for_mode("plan").think is False
+    assert AgentSettings(think=True).provider_config_for_mode("agent").think is True
+
+
+def test_plan_mode_client_is_created_with_thinking(monkeypatch):
+    from bb_code import model_router
+    from bb_code.settings import AgentSettings
+    from bb_code.web_ui import model_client_for_mode
+
+    client = model_client_for_mode(AgentSettings(), "plan")
+    assert isinstance(client, model_router.OllamaClient) and client.think is True
+    assert model_client_for_mode(AgentSettings(), "agent").think is False

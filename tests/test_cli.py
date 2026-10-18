@@ -43,7 +43,7 @@ def test_plan_creates_plan_file(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "README.md").write_text("# Example\n", encoding="utf-8")
 
     class FakeClient:
-        def __init__(self, base_url: str, model: str, timeout_seconds: int) -> None:
+        def __init__(self, base_url: str, model: str, timeout_seconds: int, **_options) -> None:
             self.base_url = base_url
             self.model = model
             self.timeout_seconds = timeout_seconds
@@ -93,7 +93,7 @@ def test_plan_handles_ollama_not_running(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 
     class BrokenClient:
-        def __init__(self, base_url: str, model: str, timeout_seconds: int) -> None:
+        def __init__(self, base_url: str, model: str, timeout_seconds: int, **_options) -> None:
             pass
 
         def generate(self, prompt: str) -> str:
@@ -111,7 +111,7 @@ def test_plan_handles_missing_model(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 
     class MissingModelClient:
-        def __init__(self, base_url: str, model: str, timeout_seconds: int) -> None:
+        def __init__(self, base_url: str, model: str, timeout_seconds: int, **_options) -> None:
             self.model = model
 
         def generate(self, prompt: str) -> str:
@@ -130,7 +130,7 @@ def test_plan_handles_model_timeout(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 
     class TimeoutClient:
-        def __init__(self, base_url: str, model: str, timeout_seconds: int) -> None:
+        def __init__(self, base_url: str, model: str, timeout_seconds: int, **_options) -> None:
             self.timeout_seconds = timeout_seconds
 
         def generate(self, prompt: str) -> str:
