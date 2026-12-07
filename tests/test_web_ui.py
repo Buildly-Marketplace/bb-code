@@ -1,12 +1,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+import threading
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 
 import pytest
 
 from bb_code.web_ui import (
     APP_HTML,
     WorkspaceSession,
+    _make_handler,
     build_agent_prompt,
     build_cloud_native_audit_prompt,
     build_edit_suggestion_prompt,
@@ -78,9 +83,22 @@ def test_app_html_exposes_platform_report() -> None:
     assert "/reports?path=" in APP_HTML
 
 
-def test_app_html_exposes_auto_apply_toggle() -> None:
-    assert "autoApplyToggle" in APP_HTML
-    assert "Auto-apply" in APP_HTML
+def test_app_html_uses_shared_approval_gated_agent_controls() -> None:
+    assert "autoApplyToggle" not in APP_HTML
+    assert "function agentCard(run)" in APP_HTML
+    assert "data-chat-run" in APP_HTML
+    assert "data-panel-run" in APP_HTML
+    assert "Approval required" in APP_HTML
+    assert "needs_review" in APP_HTML
+
+
+def test_service_worker_does_not_cache_session_token_page() -> None:
+    worker = (Path(__file__).resolve().parents[1] / "bb_code" / "static" / "service-worker.js").read_text(
+        encoding="utf-8"
+    )
+
+    assert "'/'" not in worker.split("const PRECACHE_URLS = [", 1)[1].split("];", 1)[0]
+    assert "url.pathname === '/'" in worker
 
 
 def test_workspace_session_switches_active_root(tmp_path: Path) -> None:
@@ -412,6 +430,46 @@ def test_build_tree_skips_heavy_directories(tmp_path: Path) -> None:
     assert "node_modules" not in names
 
 
+def test_build_tree_does_not_follow_directory_symlink_outside_workspace(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    workspace = tmp_path / "workspace"
+    outside.mkdir()
+    workspace.mkdir()
+    (outside / "secret-name.txt").write_text("hidden\n", encoding="utf-8")
+    (workspace / "linked").symlink_to(outside, target_is_directory=True)
+
+    tree = build_tree(workspace)
+
+    assert tree == []
+
+
+def test_post_api_requires_session_token(tmp_path: Path) -> None:
+    session = WorkspaceSession(tmp_path)
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(session))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    url = f"http://127.0.0.1:{server.server_port}/api/run-tests"
+
+    try:
+        request = urllib.request.Request(url, data=b"{}", method="POST")
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(request, timeout=5)
+        assert exc.value.code == 403
+
+        authed = urllib.request.Request(
+            url,
+            data=b"{}",
+            method="POST",
+            headers={"X-BB-Code-Token": session.token},
+        )
+        with urllib.request.urlopen(authed, timeout=10) as response:
+            assert response.status == 200
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
 def test_build_agent_prompt_includes_buildly_safety_and_open_files(tmp_path: Path) -> None:
     (tmp_path / "app.py").write_text("print('hi')\n", encoding="utf-8")
 
@@ -583,3 +641,15 @@ def test_parse_edit_suggestions_rejects_suspicious_tiny_replacement(tmp_path: Pa
     edits = parse_edit_suggestions(tmp_path, raw)
 
     assert edits == []
+
+
+def test_advice_modes_never_start_runs_or_return_edits(tmp_path, monkeypatch):
+    from bb_code.web_ui import chat_with_model
+    class Client:
+        def generate(self, prompt):
+            return 'Advice for the workspace'
+    monkeypatch.setattr("bb_code.web_ui.model_client", lambda settings: Client())
+    monkeypatch.setattr("bb_code.web_ui.get_runner", lambda root: pytest.fail("Advice started a run"))
+    for mode in ("plan", "debug", "hints"):
+        result = chat_with_model(tmp_path, {"mode": mode, "message": "Help"})
+        assert result == {"role": "assistant", "content": "Advice for the workspace", "edits": []}

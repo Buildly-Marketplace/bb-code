@@ -1,0 +1,53 @@
+"""Classify observed tool outcomes without treating model prose as verification."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+
+def classify_tools(tools: list[dict[str, Any]]) -> dict[str, Any]:
+    pending: dict[tuple[str, str | None], dict[str, Any]] = {}
+    historical = 0
+    recovered = 0
+    attempts: dict[tuple[str, str | None], int] = {}
+    commands: dict[str, dict[str, Any]] = {}
+    for tool in tools:
+        name = str(tool.get("tool", "unknown"))
+        state = tool.get("state", {})
+        args = state.get("input", {})
+        args = args if isinstance(args, dict) else {}
+        metadata = state.get("metadata", {})
+        metadata = metadata if isinstance(metadata, dict) else {}
+        if name == "invalid":
+            name = str(args.get("tool", "invalid"))
+            key = (name, None)  # A malformed call has no trustworthy operation arguments.
+        elif name == "bash":
+            key = (name, json.dumps([args.get("command", "").strip(), args.get("workdir", args.get("cwd", ""))]))
+        else:
+            target = args.get("filePath", args.get("path"))
+            key = (name, str(target) if target is not None else None)
+        failed = (tool.get("tool") == "invalid" or state.get("status") != "completed"
+                  or (name == "bash" and metadata.get("exit") != 0))
+        if name == "bash":
+            commands[key[1]] = {"command": args.get("command", ""), "exit": metadata.get("exit"),
+                                "working_directory": args.get("workdir", args.get("cwd", ""))}
+        if failed:
+            historical += 1
+            attempts[key] = attempts.get(key, 0) + 1
+            pending[key] = {"tool": name, "input": args, "error": state.get("error"), "exit": metadata.get("exit")}
+        else:
+            pending.pop(key, None)
+            recovered += attempts.pop(key, 0)
+            recovered += attempts.pop((name, None), 0)
+            pending.pop((name, None), None)  # A valid call recovers a malformed call to that tool.
+    unresolved = list(pending.values())
+    return {
+        "status": "needs_review" if unresolved else "completed",
+        "historical_tool_errors": historical,
+        "tool_errors": len(unresolved),
+        "recovered_tool_errors": recovered,
+        "unresolved_errors": unresolved,
+        "command_results": list(commands.values()),
+        "verification": ("Unresolved tool/command failures need review." if unresolved else
+                         "Recorded operations completed; review the diff and test coverage. Task correctness is not automatically certified."),
+    }

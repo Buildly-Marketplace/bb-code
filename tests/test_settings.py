@@ -67,3 +67,40 @@ def test_agent_settings_loads_remote_api_fields(tmp_path: Path) -> None:
     assert settings.provider == "openai-compatible"
     assert settings.api_base_url == "https://api.example.com/v1"
     assert settings.api_key_env_var == "REMOTE_API_KEY"
+
+
+def test_load_settings_falls_back_on_invalid_typed_values(tmp_path: Path) -> None:
+    settings_path = tmp_path / ".bb" / "settings.json"
+    settings_path.parent.mkdir()
+    settings_path.write_text('{"timeout_seconds": "soon"}\n', encoding="utf-8")
+
+    settings = load_settings(tmp_path)
+
+    assert settings == AgentSettings()
+
+
+def test_split_model_settings_round_trip(tmp_path: Path) -> None:
+    settings = AgentSettings(
+        provider="openai-compatible",
+        api_base_url="https://api.openai.com/v1",
+        api_key_env_var="OPENAI_API_KEY",
+        model="gpt-4o-mini",
+        agent_mode="split",
+        split_model_overrides={
+            "speed": "gpt-4o-mini",
+            "code": "gpt-4o-mini",
+            "reasoning": "gpt-4o-mini",
+            "deep_reasoning": "gpt-4o-mini",
+        },
+        split_api_key_env_vars={
+            "speed": "OPENAI_API_KEY_SPEED",
+            "deep_reasoning": "OPENAI_API_KEY_DEEP",
+        },
+    )
+
+    save_settings(tmp_path, settings)
+    loaded = load_settings(tmp_path)
+
+    assert loaded.agent_mode == "split"
+    assert loaded.split_model_overrides == settings.split_model_overrides
+    assert loaded.split_api_key_env_vars == settings.split_api_key_env_vars

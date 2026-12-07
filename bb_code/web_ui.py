@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import errno
@@ -25,8 +26,11 @@ from urllib.parse import parse_qs, urlparse
 from .diagnostics import SelfDiagnosticEngine
 from .model_router import ModelError, OllamaClient, OpenAICompatibleClient
 from .repo_context import scan_repository
-from .settings import AgentSettings, load_settings, resolve_settings, save_settings
+from .settings import AgentSettings, load_settings, resolve_settings, save_settings, SETTINGS_FILE
 from .utils import BB_DIR, ensure_bb_dirs, read_text_safely, relative
+from .buildly_mcp import buildly_mcp_status, list_available_tools
+from .opencode_runner import get_runner, close_runner
+
 
 
 SKIP_DIRS = {
@@ -64,18 +68,20 @@ TEXT_SUFFIXES = {
 
 UI_STATE_FILE = "web_state.json"
 REPORTS_DIR = "reports"
+MAX_POST_BYTES = 2_000_000
 K8S_MONITOR_RELATIVE_PATH = Path("integrations") / "k8s-monitor"
 K8S_MONITOR_REPO_URL = "https://github.com/Buildly-Marketplace/k8s-monitor"
 K8S_MONITOR_DEFAULT_URL = "http://127.0.0.1:8000/"
 _k8s_monitor_proc: subprocess.Popen | None = None
 _k8s_monitor_lock = threading.Lock()
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-LOGO_PATH = Path(__file__).resolve().parents[1] / "forge-logo.png"
+LOGO_PATH = STATIC_DIR / "forge-logo.png"
 
 
 class WorkspaceSession:
     def __init__(self, root: Path) -> None:
         self._lock = threading.Lock()
+        self._token = secrets.token_urlsafe(32)
         self._state_root = self._resolve_workspace(root)
         self._base_root, self._root = self._load_saved_roots(self._state_root)
 
@@ -92,6 +98,10 @@ class WorkspaceSession:
     @property
     def settings_root(self) -> Path:
         return self._state_root
+
+    @property
+    def token(self) -> str:
+        return self._token
 
     def switch(self, path: str) -> dict[str, Any]:
         root = self._resolve_workspace(Path(path).expanduser())
@@ -180,6 +190,8 @@ def serve_workspace(
     open_browser: bool = True,
 ) -> None:
     session = WorkspaceSession(workspace)
+    if not _is_loopback_host(host):
+        print("Warning: binding outside loopback exposes local workspace APIs to the network.")
     try:
         server = ThreadingHTTPServer((host, port), _make_handler(session))
     except OSError as exc:
@@ -194,7 +206,20 @@ def serve_workspace(
     print(f"bb-code web UI running at {url}")
     print(f"Workspace: {session.root}")
     print("Press Ctrl+C to stop.")
-    server.serve_forever()
+    previous_term = None
+    if threading.current_thread() is threading.main_thread():
+        def stop_server(*_):
+            raise KeyboardInterrupt
+        previous_term = signal.signal(signal.SIGTERM, stop_server)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+        close_runner(session.settings_root)
+        if previous_term is not None:
+            signal.signal(signal.SIGTERM, previous_term)
 
 
 def _handle_port_in_use(session: WorkspaceSession, host: str, port: int) -> ThreadingHTTPServer | None:
@@ -443,6 +468,8 @@ def build_tree(root: Path, max_entries: int = 300) -> list[dict[str, Any]]:
             if len(entries) >= max_entries:
                 break
             if child.name in SKIP_DIRS:
+                continue
+            if child.is_symlink() and child.is_dir():
                 continue
             rel = relative(child, root)
             node = {
@@ -814,21 +841,48 @@ def lint_workspace_file(root: Path, rel_path: str) -> dict[str, Any]:
 
 def settings_payload(root: Path) -> dict[str, Any]:
     settings = resolve_settings(root)
-    return {
+    payload = {
         "settings": json.loads(settings.to_json()),
         "path": relative(settings_path_for_display(root), root),
         "apiKeyAvailable": bool(os.getenv(settings.api_key_env_var)),
     }
+    payload.update(buildly_mcp_status(settings))
+    try:
+        from .opencode import opencode_status
+        payload["opencode"] = opencode_status()
+    except Exception as exc:  # noqa: BLE001
+        payload["opencode"] = {
+            "installed": False,
+            "error": f"{exc}",
+            "version": None,
+            "auth_configured": False,
+        }
+    return payload
 
 
 def settings_path_for_display(root: Path) -> Path:
-    return root / BB_DIR / "settings.json"
+    return root / BB_DIR / SETTINGS_FILE
+
+
+def _opencode_status_payload(root: Path) -> dict[str, Any]:
+    opencode: dict[str, Any] = {}
+    try:
+        from .opencode import opencode_status
+        opencode = opencode_status()
+    except Exception as exc:  # noqa: BLE001
+        opencode = {"error": f"{exc}", "installed": False, "auth_configured": False}
+    runs = []
+    try:
+        runs = get_runner(root).store.recent_runs(limit=25)
+    except Exception:  # noqa: BLE001
+        pass
+    return {"opencode": opencode, "runs": runs}
 
 
 def update_settings(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     current = load_settings(root)
     provider = str(payload.get("provider", current.provider)).strip() or "ollama"
-    if provider not in {"ollama", "openai-compatible"}:
+    if provider not in {"ollama", "openai-compatible", "buildly", "buster", "buildly/buster"}:
         raise ValueError("Unsupported provider")
     timeout = int(payload.get("timeout_seconds", current.timeout_seconds))
     if timeout < 1:
@@ -840,6 +894,8 @@ def update_settings(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
         api_key_env_var=str(payload.get("api_key_env_var", current.api_key_env_var)).strip() or "OPENAI_API_KEY",
         model=str(payload.get("model", current.model)).strip() or current.model,
         timeout_seconds=timeout,
+        buildly_mcp_url=str(payload.get("buildly_mcp_url", current.buildly_mcp_url)).strip(),
+        buildly_mcp_local_command=str(payload.get("buildly_mcp_local_command", current.buildly_mcp_local_command)).strip(),
     )
     save_settings(root, settings)
     return settings_payload(root)
@@ -1065,41 +1121,28 @@ Open files:
 """
 
 
+def start_agent_run(root: Path, payload: dict[str, Any], settings_root: Path | None = None) -> dict[str, Any]:
+    settings_root = settings_root or root
+    task = str(payload.get("task", payload.get("message", ""))).strip()
+    if not task or len(task) > 32000:
+        raise ValueError("Enter an agent task between 1 and 32000 characters.")
+    return get_runner(settings_root).start(root, task, resolve_settings(settings_root))
+
+
 def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | None = None) -> dict[str, Any]:
+    mode = str(payload.get("mode", "agent"))
+    if mode == "agent":
+        return {"role": "assistant", "run": start_agent_run(root, payload, settings_root)}
+    if mode not in {"plan", "debug", "hints"}:
+        raise ValueError("Unsupported chat mode")
     settings = resolve_settings(settings_root or root)
-    client = model_client(settings)
-    prompt = build_agent_prompt(
-        root,
-        str(payload.get("message", "")),
-        str(payload.get("mode", "agent")),
-        [str(item) for item in payload.get("openFiles", []) if isinstance(item, str)],
-    )
+    prompt = build_agent_prompt(root, str(payload.get("message", "")), mode,
+        [str(item) for item in payload.get("openFiles", []) if isinstance(item, str)])
     try:
-        response = normalize_chat_response(client.generate(prompt))
+        response = normalize_chat_response(model_client(settings).generate(prompt))
     except ModelError as exc:
         return {"role": "assistant", "content": f"Model error: {exc}", "edits": []}
-
-    edits: list[dict[str, str]] = []
-    if str(payload.get("mode", "agent")) == "agent":
-        edit_prompt = build_edit_suggestion_prompt(
-            root,
-            str(payload.get("message", "")),
-            [str(item) for item in payload.get("openFiles", []) if isinstance(item, str)],
-        )
-        try:
-            edit_response = client.generate(edit_prompt)
-            edits = parse_edit_suggestions(root, edit_response)
-            if not edits:
-                retry_prompt = (
-                    "Convert the following draft into the exact JSON schema requested earlier. "
-                    "Return JSON only, no markdown, no prose.\n\n"
-                    f"Draft response:\n{response}\n"
-                )
-                retry_response = client.generate(retry_prompt)
-                edits = parse_edit_suggestions(root, retry_response)
-        except ModelError:
-            edits = []
-    return {"role": "assistant", "content": response, "edits": edits}
+    return {"role": "assistant", "content": response, "edits": []}
 
 
 def normalize_chat_response(raw: str) -> str:
@@ -1791,7 +1834,7 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
             try:
                 root = session.root
                 if parsed.path == "/":
-                    self._send_html(APP_HTML)
+                    self._send_html(APP_HTML.replace("__BB_CODE_SESSION_TOKEN__", session.token))
                 elif parsed.path == "/manifest.json":
                     self._send_static_file("manifest.json", "application/manifest+json")
                 elif parsed.path == "/service-worker.js":
@@ -1806,6 +1849,8 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(run_diagnostics_with_settings(root, session.settings_root))
                 elif parsed.path == "/api/settings":
                     self._send_json(settings_payload(session.settings_root))
+                elif parsed.path == "/api/opencode-status":
+                    self._send_json(_opencode_status_payload(session.settings_root))
                 elif parsed.path == "/api/file":
                     rel_path = parse_qs(parsed.query).get("path", [""])[0]
                     self._send_json(read_workspace_file(root, rel_path))
@@ -1819,6 +1864,15 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(lint_workspace_file(root, rel_path))
                 elif parsed.path == "/api/integrations/k8s-monitor":
                     self._send_json(k8s_monitor_integration_status())
+                elif parsed.path == "/run-panel/runs":
+                    self._send_json({"runs": get_runner(session.settings_root).store.list_runs()})
+                elif parsed.path.startswith("/run-panel/runs/"):
+                    run_id = parsed.path.removeprefix("/run-panel/runs/")
+                    run = get_runner(session.settings_root).store.get_run(run_id)
+                    if run is None:
+                        self.send_error(HTTPStatus.NOT_FOUND)
+                    else:
+                        self._send_json(run)
                 elif parsed.path == "/reports":
                     rel_path = parse_qs(parsed.query).get("path", [""])[0]
                     markdown = read_report_file(root, rel_path)
@@ -1835,8 +1889,14 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
+            if not self._is_authorized_post():
+                self.send_error(HTTPStatus.FORBIDDEN)
+                return
             try:
                 length = int(self.headers.get("content-length", "0"))
+                if length > MAX_POST_BYTES:
+                    self.send_error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                    return
                 payload = json.loads(self.rfile.read(length).decode("utf-8") or "{}")
             except (ValueError, json.JSONDecodeError):
                 self.send_error(HTTPStatus.BAD_REQUEST)
@@ -1871,12 +1931,34 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(start_k8s_monitor(application_root()))
                 elif parsed.path == "/api/integrations/k8s-monitor/stop":
                     self._send_json(stop_k8s_monitor())
+                elif parsed.path == "/run-panel/runs":
+                    run = start_agent_run(root, payload, session.settings_root)
+                    self._send_json(run)
+                elif parsed.path == "/run-panel/clear":
+                    self._send_json({"cleared": get_runner(session.settings_root).store.clear_completed()})
+                elif parsed.path.startswith("/run-panel/runs/"):
+                    parts = parsed.path.removeprefix("/run-panel/runs/").split("/")
+                    runner = get_runner(session.settings_root)
+                    if len(parts) == 2 and parts[1] == "cancel":
+                        self._send_json(runner.cancel(parts[0]))
+                    elif len(parts) == 2 and parts[1] == "permission":
+                        runner.reply(parts[0], str(payload.get("request_id", "")), str(payload.get("reply", "")))
+                        self._send_json({"ok": True})
+                    else:
+                        self.send_error(HTTPStatus.NOT_FOUND)
                 else:
                     self.send_error(HTTPStatus.NOT_FOUND)
             except FileNotFoundError:
                 self.send_error(HTTPStatus.NOT_FOUND)
-            except ValueError:
-                self.send_error(HTTPStatus.BAD_REQUEST)
+            except KeyError:
+                self.send_error(HTTPStatus.NOT_FOUND)
+            except (ValueError, RuntimeError, OSError) as exc:
+                body = json.dumps({"error": str(exc)}).encode()
+                self.send_response(HTTPStatus.BAD_REQUEST)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
 
         def _send_html(self, html: str) -> None:
             body = html.encode("utf-8")
@@ -1926,6 +2008,16 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+
+        def _is_authorized_post(self) -> bool:
+            if self.headers.get("X-BB-Code-Token") != session.token:
+                return False
+            origin = self.headers.get("Origin")
+            if not origin:
+                return True
+            origin_host = urlparse(origin).netloc
+            request_host = self.headers.get("Host", "")
+            return bool(origin_host and origin_host == request_host)
 
     return Handler
 
@@ -2065,6 +2157,10 @@ def _safe_path(root: Path, rel_path: str) -> Path:
     return path
 
 
+def _is_loopback_host(host: str) -> bool:
+    return host in {"localhost", "127.0.0.1", "::1"}
+
+
 def _is_text_file(path: Path) -> bool:
     return path.suffix.lower() in TEXT_SUFFIXES or path.name in {"Dockerfile", "docker-compose.yml"}
 
@@ -2105,7 +2201,7 @@ APP_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>bb-code workspace</title>
+    <title>bb-code / Focus workspace</title>
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" href="/icon.png" type="image/png">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -2257,6 +2353,10 @@ APP_HTML = r"""<!doctype html>
       background: #1b1b1b; color: var(--text); border-radius: 4px; padding: 8px; font: inherit;
     }
     .status { background: #007acc; color: white; padding: 2px 10px; display: flex; align-items: center; gap: 14px; }
+    .agent-run { border-top: 1px solid var(--line); padding: 10px 0; overflow-wrap: anywhere; }
+    .agent-run pre { white-space: pre-wrap; max-height: 260px; overflow: auto; font-size: 12px; }
+    .agent-run button { margin: 4px; cursor: pointer; }
+    .agent-run details { margin-top: 8px; }
     .muted { color: var(--muted); }
     @media (max-width: 980px) {
       .main { grid-template-columns: 48px minmax(180px, 240px) minmax(0, 1fr); padding-right: 340px; }
@@ -2295,44 +2395,34 @@ APP_HTML = r"""<!doctype html>
         <div class="tabs"><div id="activeTab" class="tab">Welcome</div></div>
         <pre id="editor">// Open a file from Explorer, then ask bb-code for planning, debug help, or inline hints.</pre>
         <div class="bottom">
-          <div class="panel-tabs"><button class="active" data-panel="diagnostics">Diagnostics</button><button data-panel="lint">Lint</button><button data-panel="context">Context</button><button data-panel="buildly">Buildly Way</button></div>
+          <div class="panel-tabs"><button class="active" data-panel="diagnostics">Diagnostics</button><button data-panel="lint">Lint</button><button data-panel="context">Context</button><button data-panel="buildly">Buildly Way</button><button data-panel="runs">Runs</button></div>
           <div id="panelBody" class="panel-body">Loading diagnostics...</div>
         </div>
       </section>
             <aside class="chat">
-                <div class="chat-head"><strong>Agent Chat</strong><div style="display:flex;align-items:center;gap:10px"><label style="display:flex;align-items:center;gap:6px;color:var(--muted);font-size:12px;cursor:pointer"><input id="autoApplyToggle" type="checkbox" />Auto-apply</label><span id="approvalBadge" class="muted">approval-gated</span></div></div>
+                <div class="chat-head"><strong>Agent Chat</strong><span id="approvalBadge" class="muted">Approval required</span></div>
         <div class="modebar"><button class="active" data-mode="agent">Agent</button><button data-mode="plan">Plan</button><button data-mode="debug">Debug</button><button data-mode="hints">Hints</button></div>
-        <div id="messages" class="messages"><div class="msg assistant">I can inspect multiple files, explain the Buildly way, plan changes, debug errors, and suggest inline hints. I will not silently edit files.</div></div>
-        <div class="composer"><textarea id="prompt" placeholder="Ask about this workspace..."></textarea><button id="send" class="send">Send</button></div>
+        <div id="messages" class="messages"><div class="msg assistant">Agent runs work in an isolated checkout. Approve actions here, then review the results. Plan, Debug and Hints provide advice without executing tools.</div></div>
+        <div class="composer"><textarea id="prompt" placeholder="Ask about this workspace..."></textarea><button disabled id="send" class="send">Send</button></div>
       </aside>
     </div>
     <div class="status"><span id="status">Ready</span><span>Local web UI</span><span>No silent edits</span></div>
   </div>
   <script>
-        function autoApplyPreferenceKey() { return "bb-code:auto-apply-edits"; }
-
-        function loadAutoApplyPreference() {
-            try {
-                return localStorage.getItem(autoApplyPreferenceKey()) === "1";
-            } catch {
-                return false;
-            }
-        }
-
-        function saveAutoApplyPreference(enabled) {
-            try {
-                localStorage.setItem(autoApplyPreferenceKey(), enabled ? "1" : "0");
-            } catch {
-                return;
-            }
-        }
-
-        const state = { root: "", baseRoot: "", activeRepo: ".", openFiles: [], activeFile: null, activeLanguage: "text", mode: "agent", panels: {}, tree: [], repos: [], lint: null, settings: null, autoApplyEdits: loadAutoApplyPreference() };
+        const SESSION_TOKEN = "__BB_CODE_SESSION_TOKEN__";
+        const state = { root: "", baseRoot: "", activeRepo: ".", openFiles: [], activeFile: null, activeLanguage: "text", mode: "agent", panels: {}, tree: [], repos: [], lint: null, settings: null, agentRuns: [], sending: false };
     const $ = (id) => document.getElementById(id);
+    const html = (value) => String(value ?? "");
 
     async function api(path, options) {
-      const res = await fetch(path, options);
-      if (!res.ok) throw new Error(`${res.status} ${res.statusText}`);
+      const requestOptions = options ? { ...options } : {};
+      const headers = new Headers(requestOptions.headers || {});
+      if ((requestOptions.method || "GET").toUpperCase() !== "GET") {
+        headers.set("X-BB-Code-Token", SESSION_TOKEN);
+      }
+      requestOptions.headers = headers;
+      const res = await fetch(path, requestOptions);
+      if (!res.ok) { const error = await res.json().catch(() => ({})); throw new Error(error.error || `${res.status} ${res.statusText}`); }
       return res.json();
     }
 
@@ -2406,11 +2496,13 @@ APP_HTML = r"""<!doctype html>
             $("editor").textContent = "// Open a file from Explorer, then ask bb-code for planning, debug help, or inline hints.";
             showExplorer();
             await loadPanel("diagnostics");
+            await refreshAgentRuns();
             setStatus(`Workspace ${data.name}`);
         }
 
         let deferredPrompt = null;
         let waitingServiceWorker = null;
+        let reloadForUpdate = false;
         const installBtn = $("installBtn");
         const updateBanner = $("updateBanner");
         const reloadAppBtn = $("reloadAppBtn");
@@ -2440,7 +2532,9 @@ APP_HTML = r"""<!doctype html>
                     console.warn("Service worker registration failed", error);
                 }
             });
-            navigator.serviceWorker.addEventListener("controllerchange", () => window.location.reload());
+            navigator.serviceWorker.addEventListener("controllerchange", () => {
+                if (reloadForUpdate) window.location.reload();
+            });
         }
 
         window.addEventListener("beforeinstallprompt", event => {
@@ -2469,23 +2563,13 @@ APP_HTML = r"""<!doctype html>
 
         reloadAppBtn.addEventListener("click", () => {
             if (waitingServiceWorker) {
+                reloadForUpdate = true;
                 waitingServiceWorker.postMessage({ type: "SKIP_WAITING" });
             } else {
                 window.location.reload();
             }
         });
         openEditorBtn.addEventListener("click", openCurrentFileInEditor);
-        const autoApplyToggle = $("autoApplyToggle");
-        if (autoApplyToggle) {
-            autoApplyToggle.checked = state.autoApplyEdits;
-            autoApplyToggle.addEventListener("change", () => {
-                state.autoApplyEdits = autoApplyToggle.checked;
-                saveAutoApplyPreference(state.autoApplyEdits);
-                updateApprovalBadge();
-                setStatus(state.autoApplyEdits ? "Auto-apply enabled" : "Approval-gated mode");
-            });
-        }
-        updateApprovalBadge();
         openRecentBtn.addEventListener("click", () => {
             if (recentWorkspaces.value) switchWorkspacePath(recentWorkspaces.value);
         });
@@ -2975,8 +3059,138 @@ APP_HTML = r"""<!doctype html>
       if (name === "lint") state.panels[name] = renderLintPanel();
       if (name === "context") state.panels[name] = (await api("/api/context")).markdown;
       if (name === "buildly") state.panels[name] = "Buildly way:\n\n- Python-first implementation\n- Docker-first local setup\n- No Makefiles\n- Use ops/startup.sh when useful\n- Keep /devdocs current\n- Minimal but useful tests\n- Cloud native means explicit services, env vars, health checks, and deployment boundaries\n- AI assists planning/debugging/hints, with user approval for changes";
-      $("panelBody").textContent = state.panels[name];
+      $("panelBody").style.whiteSpace = name === "runs" ? "normal" : "pre-wrap";
+      if (name === "runs") {
+        const oc = (await api("/api/opencode-status")).opencode || {};
+        $("panelBody").innerHTML = `<div><strong>Agent runs</strong>
+          <p>${escapeHtml(oc.error || "Start tasks in Agent Chat. These are the same runs, approvals and results.")}</p>
+          <button id="focusAgentComposer">New agent task</button>
+          <button id="refreshAgentRuns">Refresh</button>
+          <div id="agentRuns"></div></div>`;
+        $("focusAgentComposer").onclick = () => { document.querySelector('[data-mode="agent"]').click(); $("prompt").focus(); };
+        $("refreshAgentRuns").onclick = refreshAgentRuns;
+        renderAgentRuns();
+        await refreshAgentRuns();
+      } else {
+        $("panelBody").textContent = state.panels[name] || "";
+      }
     }
+
+    const agentTerminal = new Set(["completed", "needs_review", "failed", "cancelled"]);
+    const pendingAgentActions = new Set();
+    let agentPollTimer;
+    let agentRefreshBusy = false;
+
+    function agentCard(run) {
+      const d = run.details || {};
+      const live = !agentTerminal.has(run.status);
+      const stopping = run.status === "cancelling";
+      const permissions = stopping ? "" : (d.permissions || []).map(p => `<div class="agent-permission">
+        <strong>Approval: ${escapeHtml(p.permission || "tool")}</strong>
+        <pre>${escapeHtml(JSON.stringify({patterns:p.patterns, metadata:p.metadata}, null, 2))}</pre>
+        <button data-run="${escapeHtml(run.id)}" data-request="${escapeHtml(p.id)}" data-agent-action="once">Allow once</button>
+        <button data-run="${escapeHtml(run.id)}" data-request="${escapeHtml(p.id)}" data-agent-action="reject">Reject</button></div>`).join("");
+      const label = run.status === "needs_review" ? "Needs review" : run.status;
+      return `<strong>${escapeHtml(run.label)}</strong> — <span class="agent-status">${escapeHtml(label)}</span>
+        <p>${escapeHtml(run.progress_message)} ${live ? `<button data-run="${escapeHtml(run.id)}" data-agent-action="cancel" ${stopping ? "disabled" : ""}>${stopping ? "Cancelling…" : "Cancel"}</button>` : ""}</p>
+        ${permissions}
+        <pre class="agent-output">${escapeHtml(live ? d.output || "" : run.summary || "")}</pre>
+        ${!live ? `<p class="muted">${escapeHtml(d.verification || "Review retained changes before applying them.")}</p>` : ""}
+        ${d.recovered_tool_errors ? `<p>Recovered operations: ${d.recovered_tool_errors}</p>` : ""}
+        <details data-section="tools"><summary>Tool results</summary><pre>${escapeHtml(JSON.stringify(d.tools || [], null, 2))}</pre></details>
+        <details data-section="diff"><summary>Review changes (${(run.files_changed || []).length} files)</summary>
+          <p>Worktree: ${escapeHtml(d.worktree || "Preparing…")}</p>
+          <p>Patch: ${escapeHtml(d.patch_path || "Available when execution stops")}</p>
+          <pre>${escapeHtml(d.diff || "")}</pre></details>`;
+    }
+
+    function updateRunCard(node, run) {
+      const snapshot = JSON.stringify(run);
+      if (node._runSnapshot === snapshot) return;
+      const open = new Set([...node.querySelectorAll("details[open]")].map(d => d.dataset.section));
+      node.innerHTML = agentCard(run);
+      node.querySelectorAll("details").forEach(d => d.open = open.has(d.dataset.section));
+      node._runSnapshot = snapshot;
+    }
+
+    function renderAgentRuns() {
+      const runs = state.agentRuns.filter(r => r.details?.repository === state.root);
+      const ids = new Set(runs.map(r => r.id));
+      $("messages").querySelectorAll("[data-chat-run]").forEach(n => { if (!ids.has(n.dataset.chatRun)) n.remove(); });
+      const panel = $("agentRuns");
+      if (panel) panel.querySelectorAll("[data-panel-run]").forEach(n => { if (!ids.has(n.dataset.panelRun)) n.remove(); });
+      for (const run of runs) {
+        let chat = [...$("messages").querySelectorAll("[data-chat-run]")].find(n => n.dataset.chatRun === run.id);
+        if (!chat) {
+          chat = document.createElement("article"); chat.className = "msg assistant agent-run";
+          chat.dataset.chatRun = run.id; $("messages").appendChild(chat);
+        }
+        updateRunCard(chat, run);
+        if (panel) {
+          let card = [...panel.querySelectorAll("[data-panel-run]")].find(n => n.dataset.panelRun === run.id);
+          if (!card) { card = document.createElement("article"); card.className = "agent-run"; card.dataset.panelRun = run.id; panel.prepend(card); }
+          updateRunCard(card, run);
+        }
+      }
+      document.querySelectorAll("[data-agent-action]").forEach(button => {
+        if (pendingAgentActions.has(button.dataset.run + ":" + (button.dataset.request || "cancel"))) button.disabled = true;
+      });
+      updateAgentComposer();
+    }
+
+    function updateAgentComposer() {
+      const agent = state.mode === "agent";
+      const busy = state.agentRuns.some(r => !agentTerminal.has(r.status));
+      $("send").disabled = !state.root || state.sending || (agent && busy);
+      $("send").textContent = agent ? (busy ? "Agent running" : "Start agent") : "Send";
+      $("prompt").placeholder = agent ? "Describe a task for this repository…" : "Ask for advice about this workspace…";
+      $("approvalBadge").textContent = agent ? "Approval required" : "Advice only";
+    }
+
+    async function refreshAgentRuns() {
+      clearTimeout(agentPollTimer);
+      if (agentRefreshBusy) return;
+      agentRefreshBusy = true;
+      const root = state.root;
+      try {
+        const data = await api("/run-panel/runs");
+        if (root !== state.root) return;
+        state.agentRuns = (data.runs || []).filter(r => r.provider === "opencode");
+        renderAgentRuns();
+      } catch (error) { setStatus(`Run updates unavailable: ${error}`); }
+      finally {
+        agentRefreshBusy = false;
+        // Continue polling after terminal states to observe runs started in another client.
+        agentPollTimer = setTimeout(refreshAgentRuns, state.agentRuns.some(r => !agentTerminal.has(r.status)) ? 1000 : 5000);
+      }
+    }
+
+    async function agentAction(button) {
+      const id = button.dataset.run;
+      const action = button.dataset.agentAction;
+      const key = id + ":" + (button.dataset.request || "cancel");
+      if (pendingAgentActions.has(key)) return;
+      pendingAgentActions.add(key);
+      renderAgentRuns();
+      try {
+        const path = action === "cancel" ? "cancel" : "permission";
+        const payload = action === "cancel" ? {} : {request_id:button.dataset.request, reply:action};
+        const response = await api(`/run-panel/runs/${encodeURIComponent(id)}/${path}`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(payload)});
+        if (path === "cancel") state.agentRuns = state.agentRuns.map(r => r.id === id ? response : r);
+        await refreshAgentRuns();
+      } catch (error) { setStatus(String(error)); }
+      finally {
+        pendingAgentActions.delete(key);
+        // Clear cached cards so shared controls are re-enabled after a rejected/stale request.
+        document.querySelectorAll(".agent-run").forEach(n => n._runSnapshot = null);
+        renderAgentRuns();
+      }
+    }
+
+    document.addEventListener("click", event => {
+      const button = event.target.closest("button[data-agent-action]");
+      if (button) agentAction(button);
+    });
 
     async function loadLint(path) {
       try {
@@ -3009,84 +3223,38 @@ APP_HTML = r"""<!doctype html>
 
     async function sendMessage() {
       const message = $("prompt").value.trim();
-      if (!message) return;
-      $("prompt").value = "";
-      addMessage("user", message);
+      if (!message || $("send").disabled) return;
+      const mode = state.mode;
+      const root = state.root;
+      state.sending = true;
+      updateAgentComposer();
       const loading = addLoadingMessage();
-      setStatus("Thinking...");
       try {
         const response = await api("/api/chat", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ message, mode: state.mode, openFiles: state.openFiles })
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({message, mode, openFiles: state.openFiles})
         });
-        loading.remove();
-        addMessage("assistant", response.content);
-                if (response.edits && response.edits.length) {
-                    if (state.autoApplyEdits) {
-                        await applyEditsDirect(response.edits);
-                    } else {
-                        addEditSuggestions(response.edits);
-                    }
-                }
-        setStatus("Ready");
+        if (root !== state.root) return;
+        $("prompt").value = "";
+        if (response.run) {
+          state.agentRuns = [...state.agentRuns.filter(r => r.id !== response.run.id), response.run];
+          renderAgentRuns();
+          await refreshAgentRuns();
+        } else {
+          addMessage("user", message);
+          addMessage("assistant", response.content);
+        }
+        $("messages").scrollTop = $("messages").scrollHeight;
+        setStatus(response.run ? "Agent started" : "Ready");
       } catch (error) {
-        loading.remove();
         addMessage("assistant", `Request failed: ${error}`);
         setStatus("Error");
+      } finally {
+        loading.remove();
+        state.sending = false;
+        updateAgentComposer();
       }
     }
-
-        async function applyEditsDirect(edits) {
-            if (!edits || !edits.length) return;
-            addMessage("assistant", `Auto-apply is enabled. Applying ${edits.length} change${edits.length !== 1 ? "s" : ""} now.`);
-            let applied = 0;
-            let lastAppliedPath = null;
-            const failures = [];
-
-            for (const edit of edits) {
-                try {
-                    await api("/api/apply-edit", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ path: edit.path, content: edit.content })
-                    });
-                    applied += 1;
-                    lastAppliedPath = edit.path;
-                } catch (error) {
-                    failures.push(`${edit.path}: ${String(error)}`);
-                }
-            }
-
-            if (lastAppliedPath) {
-                try {
-                    await openFile(lastAppliedPath);
-                } catch {
-                    // Keep summary messaging even if refreshing the last file fails.
-                }
-            }
-
-            if (!failures.length) {
-                addMessage("assistant", `Applied ${applied} change${applied !== 1 ? "s" : ""} automatically.`);
-                setStatus(`Applied ${applied} change${applied !== 1 ? "s" : ""}`);
-                return;
-            }
-
-            addMessage("assistant", `Applied ${applied} change${applied !== 1 ? "s" : ""}. Failed ${failures.length}.\n${failures.slice(0, 5).join("\n")}`);
-            setStatus(`Auto-apply completed with ${failures.length} failure${failures.length !== 1 ? "s" : ""}`);
-        }
-
-        function updateApprovalBadge() {
-            const badge = $("approvalBadge");
-            if (!badge) return;
-            if (state.autoApplyEdits) {
-                badge.textContent = "auto-apply enabled";
-                badge.style.color = "var(--yellow)";
-            } else {
-                badge.textContent = "approval-gated";
-                badge.style.color = "var(--muted)";
-            }
-        }
 
     function addLoadingMessage() {
       const div = document.createElement("div");
@@ -3350,6 +3518,7 @@ APP_HTML = r"""<!doctype html>
     document.querySelectorAll(".modebar button").forEach(btn => btn.addEventListener("click", () => {
       state.mode = btn.dataset.mode;
       document.querySelectorAll(".modebar button").forEach(item => item.classList.toggle("active", item === btn));
+      updateAgentComposer();
     }));
     document.querySelectorAll(".panel-tabs button").forEach(btn => btn.addEventListener("click", () => loadPanel(btn.dataset.panel)));
     $("send").addEventListener("click", sendMessage);

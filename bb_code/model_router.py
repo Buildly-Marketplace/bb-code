@@ -6,6 +6,7 @@ from typing import Any
 
 import requests
 
+from .model_pool import MODEL_POOL
 
 DEFAULT_OLLAMA_URL = "http://localhost:11434"
 DEFAULT_MODEL = "qwen2.5-coder:7b"
@@ -88,7 +89,7 @@ class OllamaClient:
                 timeout=5,
             )
         except requests.Timeout as exc:
-            raise ModelTimeoutError("Ollama did not respond to the model list request.")
+            raise ModelTimeoutError("Ollama did not respond to the model list request.") from exc
         except requests.RequestException as exc:
             raise OllamaNotRunningError(
                 f"Could not connect to Ollama at {self.base_url}."
@@ -101,6 +102,26 @@ class OllamaClient:
 
         models = response.json().get("models", [])
         return sorted(str(model.get("name", "")) for model in models if model.get("name"))
+
+
+@dataclass(frozen=True)
+class SpecialistClient:
+    base_url: str = DEFAULT_OLLAMA_URL
+    role: str = "code"
+    timeout_seconds: int = 120
+
+    def __post_init__(self) -> None:
+        if self.role not in MODEL_POOL:
+            raise ModelError(f"Unknown specialist role: `{self.role}`")
+
+    def generate(self, prompt: str) -> str:
+        profile = MODEL_POOL[self.role]
+        client = OllamaClient(
+            base_url=self.base_url,
+            model=profile["model"],
+            timeout_seconds=self.timeout_seconds,
+        )
+        return client.generate(prompt)
 
 
 @dataclass(frozen=True)
@@ -162,7 +183,9 @@ class OpenAICompatibleClient:
             raise ModelError(f"Could not connect to remote API at {self.base_url}.") from exc
 
         if response.status_code >= 400:
-            raise ModelError(f"Remote API returned HTTP {response.status_code}: {response.text[:300]}")
+            raise ModelError(
+                f"Remote API returned HTTP {response.status_code}: {response.text[:300]}"
+            )
 
         data = response.json().get("data", [])
         models: list[str] = []

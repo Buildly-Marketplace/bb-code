@@ -1,6 +1,5 @@
-const CACHE_NAME = 'bb-code-pwa-v2';
+const CACHE_NAME = 'bb-code-pwa-v3';
 const PRECACHE_URLS = [
-  '/',
   '/manifest.json',
   '/icon.png'
 ];
@@ -25,6 +24,8 @@ self.addEventListener('message', event => {
 
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
+  const url = new URL(event.request.url);
+  if (url.pathname === '/' || url.pathname.startsWith('/api/') || url.pathname.startsWith('/run-panel/') || url.pathname.startsWith('/reports')) return;
   event.respondWith(
     fetch(event.request)
       .then(response => {

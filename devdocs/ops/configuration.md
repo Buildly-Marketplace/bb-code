@@ -40,3 +40,85 @@ git submodule update --init --recursive integrations/k8s-monitor
 ```
 
 The web UI detects the submodule and shows a `K8s Monitor` Run-panel link to the default ForgeOps dashboard at `http://127.0.0.1:8000/`. bb-code does not start ForgeOps automatically because ForgeOps may read Kubernetes credentials and cluster resources.
+
+## OpenCode agent execution
+
+Install the isolated, pinned runtime once:
+
+```bash
+bb-code opencode install
+```
+
+This installs `opencode-ai@1.2.27` under `~/.bb-code/opencode`. It does not replace a global OpenCode or `lildax` installation. The adapter checks the exact runtime version before executing; the `lildax` v2 preview uses a different API and is not supported by this adapter.
+
+Configure Ollama or an OpenAI-compatible endpoint through the existing Settings panel. Open **Agent Chat**, enter a task, and select **Start agent**. For terminal use:
+
+```bash
+bb-code opencode status
+bb-code opencode run "Fix the failing unit test and run the relevant tests"
+bb-code runs list --json
+```
+
+The CLI stays in the foreground and prompts for each approval. Ctrl-C cancels the actual session. In the UI, **Allow once**, **Reject**, and **Cancel** control the live runtime; output and tool results refresh while it runs. A completed session means the agent stopped normally, not that its answer or code has been independently verified. A failed operation followed by a successful retry of the same operation is recorded as recovered. Unresolved tool or command errors yield `needs_review`; runtime/provider failures yield `failed`. Both remain visible with tool evidence.
+
+### Model context
+
+For Ollama, bb-code checks that the selected model advertises tool support and creates/reuses a `bb-code-agent-<model-hash>:16k` profile with `num_ctx=16384` and temperature `0.2`. This shares the selected model's weights; it does not download another model or change the original model/server settings. The named profile prevents the OpenAI-compatible endpoint's default 4K context from truncating the agent's tools and instructions. The profile remains installed for reuse. A larger context consumes more memory; choose a smaller model if it does not fit.
+
+For other OpenAI-compatible providers, the runtime advertises a 16K context and 4K output budget. Configure the inference server's actual context separately. Existing provider API-key environment variables are used; keys and ephemeral server passwords are not saved in the run record.
+
+### Isolation and review
+
+Runs require a Git repository with an initial commit, selected at its root. Each run creates a detached worktree under `.bb/agent-runs/<id>/worktree`. A temporary Git index snapshots tracked changes and nonignored untracked files without changing the user's index or branch. `.bb` is excluded. Ignored dependencies, environment files and submodule working trees are not copied; any setup commands require approval.
+
+Edits and shell commands require approval; read/search tools are allowed. Delegated agents and interactive question tools are disabled. The private runtime binds only to loopback with a random password and isolated configuration/data directories. An isolated worktree is not an OS sandbox: inspect shell commands and requests for access outside it before approving them.
+
+After execution, the run shows changed paths, the diff, tool results, and the full `changes.patch` location. The displayed diff is capped at 200,000 characters; the saved patch is complete. Review and test in the retained worktree, then apply the reviewed patch to the original repository if desired:
+
+```bash
+git apply --check /absolute/path/to/changes.patch
+git apply /absolute/path/to/changes.patch
+```
+
+bb-code never merges, commits to your branch, or pushes automatically. Worktrees and patches are retained after cancellation/failure. Clear removes completed run records only, not their worktrees. Remove a reviewed worktree explicitly with `git worktree remove <path>` when no longer needed.
+
+Only one bb-code process may manage a workspace's agent runs, and only one run executes at a time in that workspace. Read-only `runs list/show` commands remain available from other processes. The legacy bookkeeping commands cannot complete, fail, or cancel managed OpenCode runs. Use the owning Runs panel or foreground CLI.
+
+On orderly shutdown, managed sessions are aborted and private servers stopped. A supervisor watches the owner process through a pipe and stops the private runtime and its process group if the owner dies. After a crash, persisted active records are marked failed when the manager restarts; partial worktrees remain available for review. Cancellation returns promptly with `cancelling`, then becomes `cancelled` after cleanup, including during model preparation.
+
+| Variable | Description |
+|----------|-------------|
+| `BB_CODE_OPENCODE_BIN` | Explicit path to the supported OpenCode binary |
+| `BB_CODE_OPENCODE_PREFIX` | Installation directory override for `ops/install-opencode.sh`; set `BB_CODE_OPENCODE_BIN` when using a nondefault directory |
+| `BB_CODE_AGENT_TIMEOUT` | Execution timeout after model/worktree preparation, including approvals, in seconds (default 1800) |
+
+The existing `opencode_url` setting is not used by this managed adapter. Arbitrary external daemons are deliberately not attached because their version, permissions, model configuration and lifecycle are not owned by bb-code.
+
+### Verification
+
+The offline integration suite uses a real subprocess and HTTP peer to exercise lifecycle and permissions without model downloads:
+
+```bash
+pytest -q
+```
+
+The opt-in test creates a disposable addition-bug repository, permits only its one-file edit and unit-test command, independently reruns the test, and asserts that the source checkout is unchanged:
+
+```bash
+BB_CODE_LIVE_OLLAMA=http://alderaan.home:11434 \
+BB_CODE_LIVE_MODEL=qwen3.5:9b \
+pytest -q tests/test_opencode_live.py
+```
+
+This adapter currently targets macOS/Linux (POSIX process groups and file locks).
+
+
+### Shared agent interface and installed packages
+
+Agent Chat starts the same approval-gated execution shown in Runs. Both views show live output, approvals, cancellation, tool evidence, and retained diffs; reload restores run history. Plan, Debug, and Hints provide advice only. The former Auto-apply toggle is removed. Changes stay in the isolated checkout for review.
+
+Wheels include the browser assets and logo. Install the optional pinned runtime using `bb-code opencode install` (requires npm), including when installing bb-code from a wheel without this repository's `ops` directory. `--prefix PATH` supports a custom location; set `BB_CODE_OPENCODE_BIN` to the printed binary path.
+
+The Docker image includes Git, Node/npm, the pinned runtime, browser assets, and an init process. It runs as UID 10001, so mounted workspaces must be writable by that user. Build with `docker build -t bb-code .` and run with `docker run --rm -p 8791:8791 -v /path/to/repo:/workspace bb-code`. Configure a model endpoint reachable from the container; `localhost` refers to the container itself.
+
+Browser regression (requires Node and Playwright): start `.venv/bin/python tests/browser/serve.py`, then run `node tests/browser/agent.cjs`. Set `PLAYWRIGHT_MODULE` or `CHROME_PATH` for an existing Playwright/Chrome installation. The fixture uses disposable repositories and a fake runtime.

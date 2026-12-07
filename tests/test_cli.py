@@ -192,6 +192,34 @@ def test_settings_show_and_set(tmp_path: Path, monkeypatch) -> None:
     assert "gemma3:latest" in show_result.output
 
 
+def test_settings_set_supports_openai_compatible_provider(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    set_result = runner.invoke(
+        cli.app,
+        [
+            "settings",
+            "set",
+            "--provider",
+            "openai-compatible",
+            "--api-base-url",
+            "https://api.example.com/v1",
+            "--api-key-env-var",
+            "EXAMPLE_API_KEY",
+            "--model",
+            "gpt-example",
+        ],
+        catch_exceptions=False,
+    )
+    show_result = runner.invoke(cli.app, ["settings", "show"], catch_exceptions=False)
+
+    assert set_result.exit_code == 0
+    assert show_result.exit_code == 0
+    assert "openai-compatible" in show_result.output
+    assert "https://api.example.com/v1" in show_result.output
+    assert "EXAMPLE_API_KEY" in show_result.output
+
+
 def test_diagnose_can_apply_safe_repair(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.chdir(tmp_path)
 

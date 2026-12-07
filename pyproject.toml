@@ -29,3 +29,6 @@ build = "bb_code.web_cli:app"
 
 [tool.setuptools.packages.find]
 include = ["bb_code*"]
+
+[tool.setuptools.package-data]
+bb_code = ["static/*.js", "static/*.json", "static/*.png"]

@@ -2,10 +2,10 @@
 
 bb-code is a local-first CLI that scans a repository and generates a practical implementation plan with an Ollama model running locally or on a trusted network host.
 
-It is intentionally small and safe for v0.1:
+The default planner is intentionally small. Optional agent execution is available through the Runs panel:
 
 - No silent file editing
-- No autonomous execution loops
+- Optional approval-gated OpenCode execution in isolated Git worktrees
 - No background daemon
 - No vendor API requirement
 - No VS Code extension
@@ -255,3 +255,9 @@ If Ollama is not running, bb-code prints a clear startup message and exits.
 If the configured model is missing, bb-code prints the `ollama pull ...` command to install it.
 
 If a model call times out, bb-code suggests using a smaller model or increasing `--timeout`.
+
+## Agent execution
+
+Install the supported runtime with `bb-code opencode install`, configure a tool-capable Ollama or OpenAI-compatible model in Settings, then open **Agent Chat → Start agent**. Approve each edit/command, follow live output, cancel execution, and review the resulting patch. Runs use isolated worktrees, including your current nonignored changes, and do not modify your source checkout.
+
+The foreground equivalent is `bb-code opencode run "Fix the failing test"`. See [agent configuration and review workflow](devdocs/ops/configuration.md#opencode-agent-execution) for model context, isolation, cleanup, and limitations.

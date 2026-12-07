@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import json as _json
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 from rich.console import Console
@@ -15,13 +16,29 @@ from .model_router import (
     OllamaClient,
     OllamaNotRunningError,
     OpenAICompatibleClient,
+    SpecialistClient,
 )
 from .diagnostics import SelfDiagnosticEngine
 from .planner import create_plan
 from .repo_context import scan_repository
+from .run_panel import (
+    cancel_run,
+    clear_completed,
+    complete_run,
+    fail_run,
+    get_run,
+    list_runs,
+    recent_runs,
+    start_run,
+)
 from .settings import AgentSettings, load_settings, resolve_settings, save_settings
-from .utils import context_path, ensure_bb_dirs, relative
+from .utils import BB_DIR, context_path, ensure_bb_dirs, relative
 from .web_ui import serve_workspace
+from .buildly_mcp import buildly_mcp_status, detect_local_mode, list_available_tools
+from .opencode_runner import get_runner, TERMINAL
+from .opencode import opencode_status, install_runtime
+import time
+import subprocess
 
 
 app = typer.Typer(
@@ -30,6 +47,8 @@ app = typer.Typer(
 )
 settings_app = typer.Typer(help="Manage bb-code model and provider settings.")
 app.add_typer(settings_app, name="settings")
+runs_app = typer.Typer(help="Inspect and manage bb-code agent runs.")
+app.add_typer(runs_app, name="runs")
 console = Console()
 
 
@@ -87,27 +106,71 @@ def show_settings() -> None:
 
 @settings_app.command("set")
 def set_settings(
+    provider: Annotated[
+        str | None,
+        typer.Option("--provider", help="Model provider: ollama, openai-compatible, buildly, buster, or buildly/buster."),
+    ] = None,
     ollama_url: Annotated[
         str | None,
         typer.Option("--ollama-url", help="Local or remote Ollama base URL."),
     ] = None,
+    api_base_url: Annotated[
+        str | None,
+        typer.Option("--api-base-url", help="OpenAI-compatible API base URL, for example https://api.openai.com/v1."),
+    ] = None,
+    api_key_env_var: Annotated[
+        str | None,
+        typer.Option("--api-key-env-var", help="Environment variable containing the BYO API key."),
+    ] = None,
     model: Annotated[
         str | None,
-        typer.Option("--model", "-m", help="Default Ollama model."),
+        typer.Option("--model", "-m", help="Default model name."),
     ] = None,
     timeout: Annotated[
         int | None,
         typer.Option("--timeout", help="Default model timeout in seconds."),
     ] = None,
+    buildly_mcp_url: Annotated[
+        str | None,
+        typer.Option("--buildly-mcp-url", help="Explicit Buildly/Buster MCP URL for SSE mode."),
+    ] = None,
+    buildly_mcp_local_command: Annotated[
+        str | None,
+        typer.Option("--buildly-mcp-local-command", help="Local stdio command for a Buildly/Buster MCP server."),
+    ] = None,
+    agent_mode: Annotated[
+        str | None,
+        typer.Option("--agent-mode", help="Plan mode: single or split."),
+    ] = None,
+    split_model: Annotated[
+        list[str] | None,
+        typer.Option("--split-model", help="Split-model override as role:model, repeatable."),
+    ] = None,
+    split_api_key_env_var: Annotated[
+        list[str] | None,
+        typer.Option("--split-api-key-env-var", help="Per-role API key env var as role:ENV_VAR, repeatable."),
+    ] = None,
 ) -> None:
     """Update persisted bb-code settings."""
     repo_root = Path.cwd()
     current = load_settings(repo_root)
+    next_provider = provider or current.provider
+    normalized = _normalize_provider(next_provider)
+    if normalized not in {"ollama", "openai-compatible", "buildly", "buster", "buildly/buster"}:
+        console.print("[red]Unsupported provider.[/red] Use `ollama`, `openai-compatible`, `buildly`, `buster`, or `buildly/buster`.")
+        raise typer.Exit(code=1)
     updated = current.with_overrides(
-        provider="ollama",
+        provider=normalized,
         ollama_url=ollama_url,
+        api_base_url=api_base_url,
+        api_key_env_var=api_key_env_var,
         model=model,
         timeout_seconds=timeout,
+        buildly_mcp_url=buildly_mcp_url,
+        buildly_mcp_local_command=buildly_mcp_local_command,
+        agent_mode=agent_mode or current.agent_mode,
+        split_model_overrides=_parse_key_value_overrides(split_model, current.split_model_overrides),
+        split_api_key_env_vars=_parse_key_value_overrides(split_api_key_env_var, current.split_api_key_env_vars),
     )
     target = save_settings(repo_root, updated)
     console.print(f"[green]Saved settings to[/green] {relative(target, repo_root)}")
@@ -252,6 +315,48 @@ def diagnose(
 
 
 @app.command()
+def buildly_status(
+    json: Annotated[
+        bool,
+        typer.Option("--json", help="Print Buildly/Buster MCP status as JSON."),
+    ] = False,
+) -> None:
+    """Show optional Buildly/Buster MCP connection status."""
+    repo_root = Path.cwd()
+    settings = resolve_settings(repo_root)
+    status = buildly_mcp_status(settings)
+    if json:
+        console.print_json(data=status)
+    else:
+        _report_buildly_status(repo_root, settings)
+
+
+@app.command()
+def buildly_tools(
+    json: Annotated[
+        bool,
+        typer.Option("--json", help="Print Buildly/Buster MCP tool info as JSON."),
+    ] = False,
+) -> None:
+    """Show optional Buildly/Buster MCP tool discovery info."""
+    repo_root = Path.cwd()
+    settings = resolve_settings(repo_root)
+    info = list_available_tools(settings)
+    if json:
+        console.print_json(data=info)
+    else:
+        tools = info.get("tools") or []
+        if not tools:
+            console.print("[yellow]No Buildly/Buster MCP tools are listed yet. bb-code cannot execute them yet.[/yellow]")
+        else:
+            console.print(f"[green]{info.get('toolCount', len(tools))} available tool{'s' if info.get('toolCount') != 1 else ''}:[/green]")
+            for tool in tools:
+                console.print(f"- {tool.get('name')}")
+        if info.get("error"):
+            console.print(f"[yellow]Note: {info['error']}[/yellow]")
+
+
+@app.command()
 def ui(
     path: Annotated[Path, typer.Argument(help="Workspace folder to open.")] = Path("."),
     host: Annotated[str, typer.Option("--host", help="Host to bind.")] = "127.0.0.1",
@@ -265,7 +370,49 @@ def ui(
     serve_workspace(path, host=host, port=port, open_browser=open_browser)
 
 
+def _normalize_provider(value: str) -> str:
+    text = str(value or "").strip().lower()
+    aliases = {
+        "openai": "openai-compatible",
+        "buildly/buster": "buildly/buster",
+        "buster": "buster",
+    }
+    return aliases.get(text, text or "ollama")
+
+
+def _report_buildly_status(repo_root: Path, settings: AgentSettings) -> None:
+    status = buildly_mcp_status(settings)
+    if not status.get("enabled"):
+        console.print("[yellow]Buildly/Buster MCP is not enabled for this workspace.[/yellow]")
+        return
+    console.print("[green]Buildly/Buster MCP status:[/green]")
+    console.print(f"- status={status.get('status')}")
+    console.print(f"- provider={status.get('provider') or 'inherited'}")
+    console.print(f"- model={status.get('model') or 'unspecified'}")
+    if status.get("activeUrl"):
+        console.print(f"- active_url={status['activeUrl']}")
+    console.print(f"- active_transport={status.get('activeTransport') or 'none'}")
+
+
+def _report_buildly_status_cli(settings: AgentSettings) -> None:
+    status = buildly_mcp_status(settings)
+    if not status.get("enabled"):
+        console.print("[yellow]Buildly/Buster MCP is not enabled for the current settings.[/yellow]")
+        return
+    console.print("[green]Buildly/Buster MCP status:[/green]")
+    console.print(f"- status={status.get('status')}")
+    console.print(f"- provider={status.get('provider') or 'inherited'}")
+    console.print(f"- model={status.get('model') or 'unspecified'}")
+    if status.get("activeUrl"):
+        console.print(f"- active_url={status['activeUrl']}")
+    console.print(f"- active_transport={status.get('activeTransport') or 'none'}")
+
+
 def _test_settings(settings: AgentSettings) -> None:
+    if is_buildly_mcp_settings(settings):
+        console.print("[yellow]Buildly/Buster MCP is configured, but bb-code cannot test it yet.[/yellow]")
+        _report_buildly_status_cli(settings)
+        return
     if settings.provider == "ollama":
         client = OllamaClient(
             base_url=settings.ollama_url,
@@ -279,6 +426,10 @@ def _test_settings(settings: AgentSettings) -> None:
             api_key_env_var=settings.api_key_env_var,
             timeout_seconds=settings.timeout_seconds,
         )
+    elif _normalize_provider(settings.provider) in {"buildly", "buster", "buildly/buster"}:
+        console.print("[yellow]Buildly/Buster MCP is configured, but bb-code cannot test it yet.[/yellow]")
+        _report_buildly_status_cli(settings)
+        return
     else:
         console.print(f"[red]Unsupported provider:[/red] {settings.provider}")
         raise typer.Exit(code=1)
@@ -305,6 +456,15 @@ def _test_settings(settings: AgentSettings) -> None:
     console.print(f"[green]Connected to[/green] {endpoint} [green]with model[/green] {settings.model}")
 
 
+def is_buildly_mcp_settings(settings: AgentSettings) -> bool:
+    normalized = _normalize_provider(settings.provider)
+    if normalized in {"buildly", "buster", "buildly/buster"}:
+        return True
+    if str(getattr(settings, "api_base_url", "") or "").strip() or str(getattr(settings, "buildly_mcp_url", "") or "").strip():
+        return True
+    return bool(str(getattr(settings, "buildly_mcp_local_command", "") or "").strip())
+
+
 def _load_error_context(error: str | None, error_file: Path | None) -> str:
     parts: list[str] = []
     if error:
@@ -323,6 +483,230 @@ def _status_color(status: str) -> str:
     if status == "warn":
         return "yellow"
     return "red"
+
+
+def _parse_key_value_overrides(raw_items: list[str] | None, existing: dict[str, str] | None) -> dict[str, str]:
+    merged = dict(existing or {})
+    if not raw_items:
+        return merged
+    for item in raw_items:
+        if ":" not in item:
+            continue
+        key, value = item.split(":", 1)
+        key = key.strip().lower()
+        value = value.strip()
+        if key and value:
+            merged[key] = value
+    return merged
+
+
+@runs_app.command("list")
+def runs_list(
+    limit: Annotated[
+        int,
+        typer.Option("--limit", help="Maximum recent runs to render."),
+    ] = 20,
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print runs as JSON."),
+    ] = False,
+) -> None:
+    """Show recent agent runs, newest first."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    items = recent_runs(repo_root / BB_DIR / "runs.json", limit=limit)[::-1]
+    if json_output:
+        console.print_json(data={"runs": items})
+        return
+    if not items:
+        console.print("[muted]No runs recorded yet.[/muted]")
+        return
+    console.print("[bold]Recent agent runs[/bold]")
+    for run in items:
+        console.print(
+            f"- {run.get('id', '')} | {run.get('status', 'unknown')} | {run.get('provider', 'unknown')} | {run.get('label', '')}"
+        )
+
+
+@runs_app.command("show")
+def runs_show(
+    run_id: Annotated[str, typer.Argument(help="Run id to inspect.")],
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Print run as JSON."),
+    ] = False,
+) -> None:
+    """Show a single agent run."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    run = get_run(repo_root / BB_DIR / "runs.json", run_id)
+    if run is None:
+        console.print("[red]Run not found.[/red]")
+        raise typer.Exit(code=1)
+    if json_output:
+        console.print_json(data=run)
+        return
+    console.print(
+        Panel(
+            Text(
+                "\n".join(
+                    [
+                        f"ID: {run.get('id', '')}",
+                        f"Status: {run.get('status', 'unknown')}",
+                        f"Provider: {run.get('provider', 'unknown')}",
+                        f"Label: {run.get('label', '') or '—'}",
+                        f"Description: {run.get('description', '') or '—'}",
+                        f"Started: {run.get('started_at', '') or '—'}",
+                        f"Finished: {run.get('finished_at', '') or '—'}",
+                        f"Summary: {run.get('summary', '') or '—'}",
+                        f"Files changed: {', '.join(run.get('files_changed', [])) or '—'}",
+                        f"Details: {_json.dumps(run.get('details', {}))}",
+                    ]
+                )
+            ),
+            title=f"Run {run.get('id', '')}",
+            expand=False,
+        )
+    )
+
+
+@runs_app.command("start")
+def runs_start(
+    label: Annotated[str, typer.Argument(help="Human-readable run label.")],
+    provider: Annotated[
+        str,
+        typer.Option(help="Provider tag: opencode, buster, buildly, local."),
+    ] = "unknown",
+) -> None:
+    """Start a new agent run entry."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    run = start_run(repo_root / BB_DIR / "runs.json", label, provider)
+    console.print(f"[green]Started run[/green] {run['id']} [{run['status']}] {label}")
+
+
+@runs_app.command("complete")
+def runs_complete(
+    run_id: Annotated[str, typer.Argument(help="Run id to complete.")],
+    summary: Annotated[str, typer.Option("--summary", help="Run summary.")] = "",
+    files_changed: Annotated[
+        str,
+        typer.Option("--files-changed", help="Comma-separated changed paths."),
+    ] = "",
+) -> None:
+    """Mark a run as completed."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    run = complete_run(
+        repo_root / BB_DIR / "runs.json",
+        run_id,
+        summary,
+        [item.strip() for item in files_changed.split(",") if item.strip()],
+    )
+    console.print(f"[green]Completed run[/green] {run['id']} [{run['status']}] {run.get('summary', '')}")
+
+
+@runs_app.command("fail")
+def runs_fail(
+    run_id: Annotated[str, typer.Argument(help="Run id to mark failed.")],
+    error: Annotated[str, typer.Option("--error", help="Failure message.")] = "Run failed",
+) -> None:
+    """Mark a run as failed."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    run = fail_run(repo_root / BB_DIR / "runs.json", run_id, error)
+    console.print(f"[red]Failed run[/red] {run['id']} [{run['status']}] {run.get('summary', '')}")
+
+
+@runs_app.command("cancel")
+def runs_cancel(
+    run_id: Annotated[str, typer.Argument(help="Run id to cancel.")],
+) -> None:
+    """Cancel an active run."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    run = cancel_run(repo_root / BB_DIR / "runs.json", run_id)
+    console.print(f"[yellow]Cancelled run[/yellow] {run['id']} [{run['status']}]")
+
+
+@runs_app.command("clear")
+def runs_clear() -> None:
+    """Remove completed runs from the run panel."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    cleared = clear_completed(repo_root / BB_DIR / "runs.json")
+    console.print(f"[green]Cleared {cleared} completed run(s).[/green]")
+
+
+opencode_app = typer.Typer(help="OpenCode status and run bridge.")
+app.add_typer(opencode_app, name="opencode")
+
+
+@opencode_app.command("install")
+def opencode_install(
+    prefix: Annotated[Path | None, typer.Option(help="Private runtime installation directory.")] = None,
+) -> None:
+    """Install the supported agent runtime, including from a wheel installation."""
+    try:
+        binary = install_runtime(prefix)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(code=1)
+    console.print(f"Installed agent runtime: {binary}", markup=False)
+    if prefix is not None:
+        console.print(f"Set BB_CODE_OPENCODE_BIN={binary} when starting bb-code.", markup=False)
+
+
+@opencode_app.command("status")
+def opencode_status_cmd() -> None:
+    """Show OpenCode CLI/daemon/auth status."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    status = opencode_status()
+    console.print_json(data={"opencode": status})
+
+
+@opencode_app.command("run")
+def opencode_run(
+    task: Annotated[str, typer.Argument(help="Task/prompt text for the OpenCode run.")],
+    label: Annotated[str, typer.Option("--label", help="Run label shown in bb-code.")] = "",
+) -> None:
+    """Start an OpenCode run and track it in the bb-code run panel."""
+    repo_root = Path.cwd()
+    ensure_bb_dirs(repo_root)
+    try:
+        runner = get_runner(repo_root)
+        run = runner.start(repo_root, task, load_settings(repo_root))
+    except (ValueError, OSError) as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(code=1)
+    run_id = run["id"]
+    if label:
+        runner.store.update_run(run_id, label=label)
+    console.print(f"Run {run_id}; Ctrl-C cancels execution.")
+    seen: set[str] = set()
+    try:
+        while True:
+            run = runner.store.get_run(run_id)
+            if run["status"] in TERMINAL:
+                console.print_json(data=run)
+                if run["status"] != "completed":
+                    raise typer.Exit(code=1)
+                return
+            for permission in run["details"].get("permissions", []):
+                if permission["id"] in seen:
+                    continue
+                console.print_json(data=permission)
+                answer = typer.confirm("Allow this tool action once?", default=False)
+                runner.reply(run_id, permission["id"], "once" if answer else "reject")
+                seen.add(permission["id"])
+            time.sleep(.5)
+    except (KeyboardInterrupt, EOFError):
+        runner.cancel(run_id)
+        raise typer.Exit(code=130)
+    finally:
+        runner.close()
+
 
 
 if __name__ == "__main__":

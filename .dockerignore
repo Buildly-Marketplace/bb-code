@@ -1,0 +1,16 @@
+.git
+.bb
+.venv
+.scratch
+.bb.tmp
+**/.DS_Store
+**/__pycache__
+**/*.pyc
+.pytest_cache
+*.egg-info
+build
+dist
+node_modules
+integrations
+.env
+.env.*

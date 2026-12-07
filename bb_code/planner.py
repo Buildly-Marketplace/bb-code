@@ -111,6 +111,125 @@ def _has_section(markdown: str, section: str) -> bool:
     return any(re.search(pattern, markdown) for pattern in patterns)
 
 
+def build_split_plan(
+    repo_root: Path,
+    task_description: str,
+    context_markdown: str,
+    base_url: str,
+    timeout_seconds: int = 120,
+) -> Path:
+    """Run a split-model specialist pipeline and write the merged plan."""
+    from .model_router import SpecialistClient
+
+    speed_prompt = (
+        "You are a planning assistant. Read the task and repo context. "
+        "Return a short JSON object with keys: intent, primary_focus, suggested_focus_files. "
+        "Keep it minimal.\n\n"
+        f"Task:\n{task_description}\n\n"
+        f"Repository context:\n{context_markdown}\n"
+    )
+    speed_text = SpecialistClient(base_url=base_url, role="speed", timeout_seconds=timeout_seconds).generate(speed_prompt)
+
+    code_prompt = (
+        "You are a coding-planning assistant. Given the task, context, and speed summary, "
+        "draft a concise list of relevant files and likely implementation steps. "
+        "Use bullets only, no headings.\n\n"
+        f"Speed summary:\n{speed_text}\n\n"
+        f"Task:\n{task_description}\n\n"
+        f"Repository context:\n{context_markdown}\n"
+    )
+    code_text = SpecialistClient(base_url=base_url, role="code", timeout_seconds=timeout_seconds).generate(code_prompt)
+
+    reasoning_prompt = (
+        "You are a planning reviewer. Organize the code draft into a concise ordered plan outline. "
+        "Return only a numbered step list.\n\n"
+        f"Code draft:\n{code_text}\n\n"
+        f"Speed summary:\n{speed_text}\n\n"
+        f"Task:\n{task_description}\n"
+    )
+    reasoning_text = SpecialistClient(base_url=base_url, role="reasoning", timeout_seconds=timeout_seconds).generate(reasoning_prompt)
+
+    deep_prompt = (
+        "You are a planning reviewer. Given the ordered steps, return only risks and open questions "
+        "in two bullet lists titled Risks and Open Questions.\n\n"
+        f"Ordered steps:\n{reasoning_text}\n\n"
+        f"Task:\n{task_description}\n"
+    )
+    deep_text = SpecialistClient(base_url=base_url, role="deep_reasoning", timeout_seconds=timeout_seconds).generate(deep_prompt)
+
+    plan_markdown = _assemble_split_plan(task_description, speed_text, code_text, reasoning_text, deep_text)
+    plan_markdown = normalize_plan(plan_markdown)
+
+    target_dir = plans_path(repo_root)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    target = _unique_plan_path(target_dir, slugify(task_description))
+    target.write_text(plan_markdown, encoding="utf-8")
+    return target
+
+
+def _assemble_split_plan(
+    task_description: str,
+    speed_text: str,
+    code_text: str,
+    reasoning_text: str,
+    deep_text: str,
+) -> str:
+    implementation_steps = _fenced_bullets_to_section("Implementation Steps", reasoning_text)
+    relevant_files = _fenced_bullets_to_section("Relevant Files", code_text)
+    risks, open_questions = _split_risks_and_open_questions(deep_text)
+    return "\n\n".join(
+        [
+            f"# {task_description}",
+            "## Feature Summary\n" + speed_text.strip(),
+            "## Relevant Files\n" + relevant_files,
+            implementation_steps,
+            "## Risks\n" + risks,
+            "## Test Plan\nTBD",
+            "## Documentation Updates\nTBD",
+            "## Open Questions\n" + open_questions,
+        ]
+    )
+
+
+def _fenced_bullets_to_section(title: str, text: str) -> str:
+    lines = [line for line in text.splitlines() if line.strip()]
+    bullets = []
+    for line in lines:
+        if line.startswith("- "):
+            bullets.append(line)
+        elif line.startswith(" "):
+            bullets.append(line)
+        elif line.strip().startswith("- "):
+            bullets.append(line.strip())
+        if len(bullets) >= 8:
+            break
+    if not bullets:
+        bullets = ["TBD"]
+    return f"## {title}\n" + "\n".join(bullets)
+
+
+def _split_risks_and_open_questions(text: str) -> tuple[str, str]:
+    risks: list[str] = []
+    open_questions: list[str] = []
+    current = risks
+    for raw_line in text.splitlines():
+        line = raw_line.rstrip("\n")
+        lower = line.lower()
+        if "open question" in lower:
+            current = open_questions
+            continue
+        if "risk" in lower and line.strip().startswith("- "):
+            current = risks
+        stripped = line.strip()
+        if stripped.startswith("- "):
+            current.append(stripped)
+    if not risks:
+        risks = ["TBD"]
+    if not open_questions:
+        open_questions = ["TBD"]
+    return "\n".join(risks), "\n".join(open_questions)
+
+
 def _unique_plan_path(directory: Path, slug: str) -> Path:
     candidate = directory / f"{slug}.md"
     if not candidate.exists():
