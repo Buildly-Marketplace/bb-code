@@ -21,7 +21,7 @@ jobs:
         run: |
           python -m pip wheel --no-deps . -w /tmp/wheels
           python -m venv /tmp/package-check
-          /tmp/package-check/bin/pip install /tmp/wheels/bb_code-*.whl
+          /tmp/package-check/bin/pip install /tmp/wheels/buildly_code-*.whl
           /tmp/package-check/bin/python -I ops/check-installed.py
       - uses: actions/setup-node@v4
         with:
@@ -38,12 +38,14 @@ jobs:
             sleep 1
           done
           PLAYWRIGHT_MODULE=/tmp/browser/node_modules/playwright node tests/browser/agent.cjs
+          PLAYWRIGHT_MODULE=/tmp/browser/node_modules/playwright node tests/browser/ide.cjs
+          PLAYWRIGHT_MODULE=/tmp/browser/node_modules/playwright node tests/browser/projects.cjs
   container:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Build and check image
         run: |
-          docker build -t bb-code:check .
-          docker run --rm -v "$PWD/ops/check-installed.py:/tmp/check-installed.py:ro" bb-code:check python -I /tmp/check-installed.py
-          docker run --rm bb-code:check bb-code opencode status
+          docker build -t buildly-code:check .
+          docker run --rm -v "$PWD/ops/check-installed.py:/tmp/check-installed.py:ro" buildly-code:check python -I /tmp/check-installed.py
+          docker run --rm buildly-code:check bcode --cli -- opencode status

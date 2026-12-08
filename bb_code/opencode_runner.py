@@ -19,6 +19,9 @@ from typing import Any
 import requests
 
 from .agent_results import classify_tools
+from .subprocess_entry import worker_command
+from .providers import PROVIDERS, credential
+from . import usage, mcp_connections
 from .opencode import check_binary, find_binary, SUPPORTED_VERSION
 from .run_panel import get_run_panel
 from .settings import AgentSettings
@@ -81,8 +84,8 @@ def snapshot(root: Path, destination: Path) -> str:
     destination.parent.mkdir(parents=True, exist_ok=True)
     index = destination.parent / "snapshot-index"
     env = {**os.environ, "GIT_INDEX_FILE": str(index),
-           "GIT_AUTHOR_NAME": "bb-code", "GIT_AUTHOR_EMAIL": "bb-code@localhost",
-           "GIT_COMMITTER_NAME": "bb-code", "GIT_COMMITTER_EMAIL": "bb-code@localhost"}
+           "GIT_AUTHOR_NAME": "Buildly Code", "GIT_AUTHOR_EMAIL": "bb-code@localhost",
+           "GIT_COMMITTER_NAME": "Buildly Code", "GIT_COMMITTER_EMAIL": "bb-code@localhost"}
     try:
         git(root, "read-tree", "HEAD", env=env)
         stage_snapshot(root, env)
@@ -110,13 +113,18 @@ def collect_diff(worktree: Path, baseline: str) -> tuple[list[str], str]:
         index.unlink(missing_ok=True)
 
 
-def runtime_config(settings: AgentSettings) -> dict[str, Any]:
+def runtime_config(settings: AgentSettings, root: Path | None = None) -> dict[str, Any]:
     if settings.provider == "ollama":
         base = settings.ollama_url.rstrip("/") + "/v1"
         key = "local"
+    elif settings.provider in {"openai", "anthropic", "xai"}:
+        base = PROVIDERS[settings.provider]['base_url']
+        key = credential(settings.provider)
+        if not key:
+            raise ValueError('Add an API key in Providers before starting a cloud agent.')
     elif settings.provider == "openai-compatible":
         base = settings.api_base_url.rstrip("/")
-        key = os.getenv(settings.api_key_env_var, "")
+        key = credential(settings.provider, settings.api_key_env_var)
         if not key:
             raise ValueError(f"Set {settings.api_key_env_var} before starting the agent.")
     else:
@@ -126,12 +134,13 @@ def runtime_config(settings: AgentSettings) -> dict[str, Any]:
     return {
         "$schema": "https://opencode.ai/config.json", "autoupdate": False,
         "share": "disabled", "enabled_providers": ["bb-code"],
+        "mcp": mcp_connections.runtime_servers(root) if root is not None else {},
         "model": f"bb-code/{settings.model}", "small_model": f"bb-code/{settings.model}",
-        "provider": {"bb-code": {"npm": "@ai-sdk/openai-compatible", "name": "bb-code model",
+        "provider": {"bb-code": {"npm": "@ai-sdk/anthropic" if settings.provider == "anthropic" else "@ai-sdk/openai-compatible", "name": "Buildly Code model",
             "options": {"baseURL": base, "apiKey": key},
             "models": {settings.model: {"name": settings.model, "tool_call": True,
                 "limit": {"context": 16384, "output": 4096}}}}},
-        "agent": {"bb-code": {"mode": "primary", "description": "Approval-gated bb-code agent",
+        "agent": {"bb-code": {"mode": "primary", "description": "Approval-gated Buildly Code agent",
             "prompt": "Complete the user's coding task. Inspect files, make focused edits, and run relevant tests. Report actual test results and limitations. Do not commit or push. Ask permission before edits or commands.",
             "permission": PERMISSIONS}},
         "permission": PERMISSIONS,
@@ -173,7 +182,7 @@ class OpenCodeRunner:
             fcntl.flock(self._lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
             self._lease.close()
-            raise ValueError("Another bb-code process manages this workspace's agent runs. Use its Runs panel or stop it first.") from exc
+            raise ValueError("Another Buildly Code process manages this workspace's agent runs. Use its Runs panel or stop it first.") from exc
         self.store = get_run_panel(status_path)
         self.directory = status_path.parent / "agent-runs"
         self.lock = threading.RLock()
@@ -182,14 +191,14 @@ class OpenCodeRunner:
         # A crashed private server cannot be reattached with a lost ephemeral password.
         for run in self.store.list_runs():
             if run["provider"] == "opencode" and run["status"] not in TERMINAL:
-                self.store.fail_run(run["id"], "bb-code restarted before this run finalized. Its private supervisor stops the runtime when the owner disconnects; inspect retained partial changes before retrying.")
+                self.store.fail_run(run["id"], "Buildly Code restarted before this run finalized. Its private supervisor stops the runtime when the owner disconnects; inspect retained partial changes before retrying.")
         atexit.register(self.close)
 
     def start(self, root: Path, task: str, settings: AgentSettings) -> dict[str, Any]:
         task = task.strip()
         if not task or len(task) > 32000:
             raise ValueError("Enter an agent task between 1 and 32000 characters.")
-        config = runtime_config(settings)
+        config = runtime_config(settings, root)
         binary = find_binary()
         check_binary(binary)
         # Validate before creating a persisted run, then reserve one GPU task at a time.
@@ -200,7 +209,7 @@ class OpenCodeRunner:
             if self.active:
                 raise ValueError("An agent run is already active in this workspace. Cancel it or wait for completion.")
             run = self.store.start_run(task[:120], "opencode", {"task": task, "repository": str(root),
-                "model": settings.model, "runtime_version": SUPPORTED_VERSION})
+                "model": settings.model, "model_provider": settings.provider, "runtime_version": SUPPORTED_VERSION})
             control = {"stop": threading.Event(), "proc": None, "session": None,
                        "thread": None, "api_lock": threading.Lock(), "process_lock": threading.Lock()}
             self.active[run["id"]] = control
@@ -248,7 +257,7 @@ class OpenCodeRunner:
             control["url"] = f"http://127.0.0.1:{port}"
             control["password"] = secrets.token_urlsafe(32)
             state = worktree.parent / "runtime"
-            env = {**os.environ, "OPENCODE_SERVER_PASSWORD": control["password"],
+            env = {**os.environ, **mcp_connections.runtime_environment(root), "OPENCODE_SERVER_PASSWORD": control["password"],
                    "OPENCODE_SERVER_USERNAME": "opencode", "OPENCODE_CONFIG_CONTENT": json.dumps(config),
                    "PYTHONDONTWRITEBYTECODE": "1", "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
                    "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1", "OPENCODE_DISABLE_CLAUDE_CODE_SKILLS": "1"}
@@ -275,6 +284,12 @@ class OpenCodeRunner:
                     break
             if not ready:
                 raise RuntimeError("OpenCode startup timed out.")
+            if config.get("mcp"):
+                connections = self._request(control, "GET", "/mcp", timeout=75)
+                statuses = {name: value.get("status", "failed") for name, value in connections.items() if name in config["mcp"]}
+                self._details(run_id, mcp_connections=statuses)
+                if any(statuses.get(name) != "connected" for name in config["mcp"]):
+                    raise ValueError("An enabled MCP connection failed. Test or disable it in MCP Connections before retrying.")
             # Session-scoped rules override inherited project agent permissions.
             rules = [{"permission": action, "pattern": "*", "action": effect} for action, effect in PERMISSIONS.items()]
             session = self._request(control, "POST", "/session", json={"title": task[:120], "permission": rules})
@@ -297,8 +312,14 @@ class OpenCodeRunner:
                 permissions = [p for p in permissions if p.get("sessionID") == sid]
                 messages = self._request(control, "GET", f"/session/{sid}/message")
                 assistants = [m for m in messages if m.get("info", {}).get("role") == "assistant"]
+                for assistant in assistants:
+                    info = assistant.get('info', {})
+                    if info.get('id') and info.get('time', {}).get('completed'):
+                        usage.record(settings.provider, settings.model, info.get('tokens'),
+                                     event_id='run:' + run_id + ':' + info['id'], run_id=run_id,
+                                     workspace=str(root), source='agent', runtime=True)
                 output = "\n".join(p.get("text", "") for m in assistants for p in m.get("parts", []) if p.get("type") == "text")
-                tools = [{"tool": p.get("tool"), "state": p.get("state", {})} for m in assistants for p in m.get("parts", []) if p.get("type") == "tool"]
+                tools = [{"id": p.get("callID", p.get("id")), "tool": p.get("tool"), "state": p.get("state", {})} for m in assistants for p in m.get("parts", []) if p.get("type") == "tool"]
                 self._details(run_id, output=output[-100000:], permissions=permissions, tools=tools[-30:])
                 self.store.update_run(run_id, progress_message="Waiting for approval" if permissions else "Agent running")
                 statuses = self._request(control, "GET", "/session/status")
@@ -357,7 +378,7 @@ class OpenCodeRunner:
             if control["stop"].is_set():
                 raise RunCancelled()
             # The pipe stays owned by bb-code; a crash closes it and stops the child.
-            proc = subprocess.Popen([sys.executable, str(Path(__file__).with_name("process_guard.py")), *command],
+            proc = subprocess.Popen([*worker_command("bb_code.process_guard"), *command],
                 stdin=subprocess.PIPE, start_new_session=True, **kwargs)
             control["proc"] = proc
             return proc
@@ -372,7 +393,7 @@ class OpenCodeRunner:
         env.pop("BB_CODE_GUARD_URL", None)
         try:
             with result_path.open("wb") as output, (directory / "model-prepare.log").open("wb") as errors:
-                proc = self._spawn(control, [sys.executable, "-m", "bb_code.model_prepare"], env=env,
+                proc = self._spawn(control, worker_command("bb_code.model_prepare"), env=env,
                                    stdout=output, stderr=errors)
             deadline = time.monotonic() + 140
             while proc.poll() is None:
@@ -384,7 +405,9 @@ class OpenCodeRunner:
                 raise RunCancelled()
             if proc.returncode:
                 raise ValueError("Model preparation failed; check the selected model, endpoint and model-prepare.log in the run directory.")
-            return json.loads(result_path.read_text())
+            prepared = json.loads(result_path.read_text())
+            prepared["mcp"] = config.get("mcp", {})
+            return prepared
         finally:
             self._stop_process(control)
             result_path.unlink(missing_ok=True)

@@ -42,22 +42,22 @@ import subprocess
 
 
 app = typer.Typer(
-    help="bb-code: a safe local-first planning CLI for coding tasks.",
+    help="Buildly Code: a safe local-first planning CLI for coding tasks.",
     no_args_is_help=True,
 )
-settings_app = typer.Typer(help="Manage bb-code model and provider settings.")
+settings_app = typer.Typer(help="Manage Buildly Code model and provider settings.")
 app.add_typer(settings_app, name="settings")
-runs_app = typer.Typer(help="Inspect and manage bb-code agent runs.")
+runs_app = typer.Typer(help="Inspect and manage Buildly Code agent runs.")
 app.add_typer(runs_app, name="runs")
 console = Console()
 
 
 @app.command()
 def init() -> None:
-    """Create the local bb-code workspace."""
+    """Create the local Buildly Code workspace."""
     repo_root = Path.cwd()
     ensure_bb_dirs(repo_root)
-    console.print("[green]Created local bb-code workspace:[/green]")
+    console.print("[green]Created local Buildly Code workspace:[/green]")
     console.print(f"- {relative(repo_root / '.bb', repo_root)}/")
     console.print(f"- {relative(repo_root / '.bb' / 'plans', repo_root)}/")
     console.print(f"- {relative(repo_root / '.bb' / 'cache', repo_root)}/")
@@ -98,10 +98,10 @@ def onboard(
 
 @settings_app.command("show")
 def show_settings() -> None:
-    """Show effective bb-code settings."""
+    """Show effective Buildly Code settings."""
     repo_root = Path.cwd()
     settings = resolve_settings(repo_root)
-    console.print(Panel(Text(settings.to_json()), title="bb-code Settings", expand=False))
+    console.print(Panel(Text(settings.to_json()), title="Buildly Code Settings", expand=False))
 
 
 @settings_app.command("set")
@@ -151,7 +151,7 @@ def set_settings(
         typer.Option("--split-api-key-env-var", help="Per-role API key env var as role:ENV_VAR, repeatable."),
     ] = None,
 ) -> None:
-    """Update persisted bb-code settings."""
+    """Update persisted Buildly Code settings."""
     repo_root = Path.cwd()
     current = load_settings(repo_root)
     next_provider = provider or current.provider
@@ -292,7 +292,7 @@ def diagnose(
     if repair:
         if not yes:
             console.print("[red]Repair requires explicit approval.[/red]")
-            console.print(f"Re-run with: bb-code diagnose --repair {repair} --yes")
+            console.print(f"Re-run with: bcode --cli -- diagnose --repair {repair} --yes")
             raise typer.Exit(code=1)
         result = engine.apply_safe_repair(repair)
         console.print(f"[{_status_color(result.status)}]{result.status.upper()}[/] {result.message}")
@@ -347,7 +347,7 @@ def buildly_tools(
     else:
         tools = info.get("tools") or []
         if not tools:
-            console.print("[yellow]No Buildly/Buster MCP tools are listed yet. bb-code cannot execute them yet.[/yellow]")
+            console.print("[yellow]Manage and test MCP connections in the workspace; enabled tools run in approval-gated Agent sessions.[/yellow]")
         else:
             console.print(f"[green]{info.get('toolCount', len(tools))} available tool{'s' if info.get('toolCount') != 1 else ''}:[/green]")
             for tool in tools:
@@ -410,7 +410,7 @@ def _report_buildly_status_cli(settings: AgentSettings) -> None:
 
 def _test_settings(settings: AgentSettings) -> None:
     if is_buildly_mcp_settings(settings):
-        console.print("[yellow]Buildly/Buster MCP is configured, but bb-code cannot test it yet.[/yellow]")
+        console.print("[yellow]Use MCP Connections in the workspace to test this server.[/yellow]")
         _report_buildly_status_cli(settings)
         return
     if settings.provider == "ollama":
@@ -427,7 +427,7 @@ def _test_settings(settings: AgentSettings) -> None:
             timeout_seconds=settings.timeout_seconds,
         )
     elif _normalize_provider(settings.provider) in {"buildly", "buster", "buildly/buster"}:
-        console.print("[yellow]Buildly/Buster MCP is configured, but bb-code cannot test it yet.[/yellow]")
+        console.print("[yellow]Use MCP Connections in the workspace to test this server.[/yellow]")
         _report_buildly_status_cli(settings)
         return
     else:
@@ -654,7 +654,7 @@ def opencode_install(
         raise typer.Exit(code=1)
     console.print(f"Installed agent runtime: {binary}", markup=False)
     if prefix is not None:
-        console.print(f"Set BB_CODE_OPENCODE_BIN={binary} when starting bb-code.", markup=False)
+        console.print(f"Set BB_CODE_OPENCODE_BIN={binary} when starting Buildly Code.", markup=False)
 
 
 @opencode_app.command("status")
@@ -669,9 +669,9 @@ def opencode_status_cmd() -> None:
 @opencode_app.command("run")
 def opencode_run(
     task: Annotated[str, typer.Argument(help="Task/prompt text for the OpenCode run.")],
-    label: Annotated[str, typer.Option("--label", help="Run label shown in bb-code.")] = "",
+    label: Annotated[str, typer.Option("--label", help="Run label shown in Buildly Code.")] = "",
 ) -> None:
-    """Start an OpenCode run and track it in the bb-code run panel."""
+    """Start an OpenCode run and track it in the Buildly Code run panel."""
     repo_root = Path.cwd()
     ensure_bb_dirs(repo_root)
     try:

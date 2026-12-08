@@ -214,7 +214,7 @@ def get_run_panel(db_path: Path | str) -> _RunStore:
 
 def start_run(db_path: Path, label: str, provider: str, details: dict[str, Any] | None = None) -> dict[str, Any]:
     if provider == "opencode":
-        raise ValueError("Use bb-code opencode run or the Runs panel to execute OpenCode.")
+        raise ValueError("Use bcode --cli -- opencode run or the Runs panel to execute OpenCode.")
     return get_run_panel(db_path).start_run(label, provider, details)
 
 

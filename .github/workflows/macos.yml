@@ -1,0 +1,50 @@
+name: Mac installer
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'macos/**'
+      - 'bb_code/**'
+      - 'pyproject.toml'
+      - '.github/workflows/macos.yml'
+jobs:
+  package:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Backend regression tests
+        run: |
+          python -m pip install 'uv==0.11.30'
+          python -m pip install -e '.[dev]'
+          python -m pytest -q
+      - name: Build standalone app and installer
+        run: macos/scripts/build-installer.sh
+      - name: Verify MCP runtime integration
+        env:
+          BB_CODE_OPENCODE_BIN: ${{ github.workspace }}/dist/macos/Buildly Code.app/Contents/Resources/tools/opencode
+          BB_TEST_MCP_RUNTIME: '1'
+        run: |
+          python -m pytest -q tests/test_project_library_mcp.py
+          python macos/scripts/smoke-mcp.py
+      - name: Verify extracted installer payload
+        run: |
+          pkgutil --expand-full dist/macos/buildly-code-*.pkg /tmp/bb-code-expanded
+          python macos/scripts/smoke-test.py "/tmp/bb-code-expanded/buildly-code-component.pkg/Payload/Buildly Code.app"
+          codesign --verify --deep --strict "/tmp/bb-code-expanded/buildly-code-component.pkg/Payload/Buildly Code.app"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: buildly-code-mac-installer
+          path: |
+            dist/macos/*.pkg
+            dist/macos/*.sha256
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: mac-build-logs
+          path: build/macos-*.log

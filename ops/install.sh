@@ -8,7 +8,7 @@ PYTHON_BIN="${BB_CODE_PYTHON:-}"
 
 usage() {
   cat <<'USAGE'
-Install bb-code so `bb-code` and `build` work from any directory.
+Install Buildly Code so `bcode` works from any directory.
 
 Usage:
   ops/install.sh [--venv PATH] [--bin-dir PATH] [--python PATH]
@@ -87,19 +87,21 @@ fi
 
 "$VENV_DIR/bin/python" -m pip install -e "$PROJECT_ROOT"
 
+ln -sfn "$VENV_DIR/bin/bcode" "$BIN_DIR/bcode"
 ln -sfn "$VENV_DIR/bin/bb-code" "$BIN_DIR/bb-code"
 ln -sfn "$VENV_DIR/bin/build" "$BIN_DIR/build"
 
 cat <<EOF
-bb-code installed.
+Buildly Code installed.
 
 Commands:
-  $BIN_DIR/bb-code
-  $BIN_DIR/build
+  $BIN_DIR/bcode
+  $BIN_DIR/bb-code (legacy command alias)
+  $BIN_DIR/build (legacy browser alias)
 
 Add this to your shell profile if it is not already on PATH:
   export PATH="$BIN_DIR:\$PATH"
 
 Try it from any repository:
-  build .
+  bcode .
 EOF

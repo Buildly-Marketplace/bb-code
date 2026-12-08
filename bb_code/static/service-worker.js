@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bb-code-pwa-v3';
+const CACHE_NAME = 'buildly-code-pwa-v5';
 const PRECACHE_URLS = [
   '/manifest.json',
   '/icon.png'

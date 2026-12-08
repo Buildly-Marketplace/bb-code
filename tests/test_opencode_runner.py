@@ -267,7 +267,7 @@ def test_unsupported_runtime_fails_before_record_creation(repo, tmp_path, monkey
 def test_second_process_owner_cannot_take_over_running_workspace(repo):
     runner = OpenCodeRunner(repo / ".bb/runs.json")
     try:
-        with pytest.raises(ValueError, match="Another bb-code process"):
+        with pytest.raises(ValueError, match="Another Buildly Code process"):
             OpenCodeRunner(repo / ".bb/runs.json")
     finally:
         runner.close()

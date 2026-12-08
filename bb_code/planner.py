@@ -30,7 +30,7 @@ BUILDLY_RULES = (
 def build_planning_prompt(task_description: str, context_markdown: str) -> str:
     sections = "\n".join(f"## {section}\n" for section in MANDATORY_SECTIONS)
     rules = "\n".join(f"- {rule}" for rule in BUILDLY_RULES)
-    return f"""You are bb-code v0.1, a safe local-first coding planning assistant.
+    return f"""You are Buildly Code, a safe local-first coding planning assistant.
 
 Create an implementation plan only.
 

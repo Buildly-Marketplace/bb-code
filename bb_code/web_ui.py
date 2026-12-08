@@ -13,10 +13,12 @@ import threading
 import tomllib
 import webbrowser
 import ast
+import mimetypes
 from datetime import datetime
 import html as html_lib
 from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
+from .http_server import WorkspaceHTTPServer as ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 import urllib.request
@@ -24,7 +26,10 @@ import urllib.error
 from urllib.parse import parse_qs, urlparse
 
 from .diagnostics import SelfDiagnosticEngine
-from .model_router import ModelError, OllamaClient, OpenAICompatibleClient
+from .subprocess_entry import project_python
+from . import workspace as ide_workspace
+from . import providers, usage, project_library, mcp_connections
+from .model_router import ModelError, OllamaClient, OpenAICompatibleClient, AnthropicClient
 from .repo_context import scan_repository
 from .settings import AgentSettings, load_settings, resolve_settings, save_settings, SETTINGS_FILE
 from .utils import BB_DIR, ensure_bb_dirs, read_text_safely, relative
@@ -75,7 +80,7 @@ K8S_MONITOR_DEFAULT_URL = "http://127.0.0.1:8000/"
 _k8s_monitor_proc: subprocess.Popen | None = None
 _k8s_monitor_lock = threading.Lock()
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-LOGO_PATH = STATIC_DIR / "forge-logo.png"
+LOGO_PATH = STATIC_DIR / "icon.png"
 
 
 class WorkspaceSession:
@@ -97,7 +102,8 @@ class WorkspaceSession:
 
     @property
     def settings_root(self) -> Path:
-        return self._state_root
+        with self._lock:
+            return self._root
 
     @property
     def token(self) -> str:
@@ -203,7 +209,7 @@ def serve_workspace(
     url = f"http://{host}:{server.server_port}"
     if open_browser:
         threading.Timer(0.25, lambda: webbrowser.open(url)).start()
-    print(f"bb-code web UI running at {url}")
+    print(f"Buildly Code web UI running at {url}")
     print(f"Workspace: {session.root}")
     print("Press Ctrl+C to stop.")
     previous_term = None
@@ -234,7 +240,7 @@ def _handle_port_in_use(session: WorkspaceSession, host: str, port: int) -> Thre
         print("Could not identify the process using the port.")
 
     if not _confirm("Kill the existing process and retry? [y/N] "):
-        print("Not starting bb-code web UI.")
+        print("Not starting Buildly Code web UI.")
         return None
 
     if not listeners:
@@ -342,8 +348,8 @@ def k8s_monitor_integration_status(app_root: Path | None = None) -> dict[str, An
             "cd integrations/k8s-monitor && docker compose -f ops/docker-compose.yml up",
         ],
         "notes": [
-            "bb-code links to ForgeOps when the submodule is installed.",
-            "bb-code does not start ForgeOps automatically because it can read Kubernetes credentials.",
+            "Buildly Code links to ForgeOps when the submodule is installed.",
+            "Buildly Code does not start ForgeOps automatically because it can read Kubernetes credentials.",
         ],
     }
     if not installed:
@@ -378,7 +384,7 @@ def start_k8s_monitor(app_root: Path | None = None) -> dict[str, Any]:
             return {"started": True, "already_running": True, "dashboardUrl": K8S_MONITOR_DEFAULT_URL}
         try:
             proc = subprocess.Popen(
-                [sys.executable, "main.py"],
+                [project_python(path), "main.py"],
                 cwd=str(path),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -550,7 +556,7 @@ def git_status(root: Path) -> dict[str, str]:
 def run_tests(root: Path) -> dict[str, str]:
     try:
         completed = subprocess.run(
-            [sys.executable, "-m", "pytest", "-q"],
+            [project_python(root), "-m", "pytest", "-q"],
             cwd=root,
             capture_output=True,
             text=True,
@@ -882,7 +888,7 @@ def _opencode_status_payload(root: Path) -> dict[str, Any]:
 def update_settings(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
     current = load_settings(root)
     provider = str(payload.get("provider", current.provider)).strip() or "ollama"
-    if provider not in {"ollama", "openai-compatible", "buildly", "buster", "buildly/buster"}:
+    if provider not in {"ollama", "openai-compatible", "openai", "anthropic", "xai", "buildly", "buster", "buildly/buster"}:
         raise ValueError("Unsupported provider")
     timeout = int(payload.get("timeout_seconds", current.timeout_seconds))
     if timeout < 1:
@@ -905,7 +911,11 @@ def test_model_settings(root: Path, payload: dict[str, Any]) -> dict[str, str]:
     settings = AgentSettings.from_dict(payload) if payload else resolve_settings(root)
     try:
         client = model_client(settings)
-        response = client.generate("Reply with exactly: ok")
+        token = usage.CONTEXT.set({"workspace":str(root),"source":"connection-test"})
+        try:
+            response = client.generate("Reply with exactly: ok")
+        finally:
+            usage.CONTEXT.reset(token)
     except ModelError as exc:
         return {"status": "fail", "output": str(exc)}
     return {"status": "pass", "output": response}
@@ -929,6 +939,12 @@ def model_client(settings: AgentSettings) -> OllamaClient | OpenAICompatibleClie
             model=settings.model,
             timeout_seconds=settings.timeout_seconds,
         )
+    if settings.provider == "anthropic":
+        return AnthropicClient(model=settings.model, timeout_seconds=settings.timeout_seconds)
+    if settings.provider in {"openai", "xai"}:
+        return OpenAICompatibleClient(base_url=providers.PROVIDERS[settings.provider]['base_url'], model=settings.model,
+                                     provider_name=settings.provider, api_key_env_var=providers.PROVIDERS[settings.provider]['env'],
+                                     timeout_seconds=settings.timeout_seconds)
     if settings.provider == "openai-compatible":
         if not settings.api_base_url:
             raise ModelError("Remote API base URL is required for openai-compatible provider.")
@@ -1004,7 +1020,7 @@ def build_agent_prompt(root: Path, message: str, mode: str, open_files: list[str
         "agent": "Act as an approval-gated coding agent: propose concrete multi-file changes and explain what each change fixes.",
     }.get(mode, "Help the user safely understand and improve the codebase.")
 
-    return f"""You are bb-code, a coding assistant embedded directly in a local web IDE with live filesystem access.
+    return f"""You are Buildly Code, a coding assistant embedded directly in a local web IDE with live filesystem access.
 
 ## FILESYSTEM & WORKING DIRECTORY
 Current working directory: {root}
@@ -1083,7 +1099,7 @@ def build_edit_suggestion_prompt(root: Path, message: str, open_files: list[str]
 
     explorer_context = build_explorer_context(root)
 
-    return f"""You are bb-code preparing approval-gated file edits.
+    return f"""You are Buildly Code preparing approval-gated file edits.
 
 Return JSON only. No Markdown. No prose outside JSON.
 
@@ -1139,7 +1155,11 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
     prompt = build_agent_prompt(root, str(payload.get("message", "")), mode,
         [str(item) for item in payload.get("openFiles", []) if isinstance(item, str)])
     try:
-        response = normalize_chat_response(model_client(settings).generate(prompt))
+        token = usage.CONTEXT.set({'workspace':str(root),'source':mode})
+        try:
+            response = normalize_chat_response(model_client(settings).generate(prompt))
+        finally:
+            usage.CONTEXT.reset(token)
     except ModelError as exc:
         return {"role": "assistant", "content": f"Model error: {exc}", "edits": []}
     return {"role": "assistant", "content": response, "edits": []}
@@ -1161,7 +1181,7 @@ def normalize_chat_response(raw: str) -> str:
         notes = data.get("notes")
         if isinstance(notes, list) and all(isinstance(item, str) for item in notes):
             return "\n".join(item.strip() for item in notes if item.strip())
-        return "The model returned structured JSON instead of a plain chat response, so bb-code hid the raw object. Try the request again or switch to Plan, Debug, or Hints mode."
+        return "The model returned structured JSON instead of a plain chat response, so Buildly Code hid the raw object. Try the request again or switch to Plan, Debug, or Hints mode."
     return raw.strip()
 
 
@@ -1314,7 +1334,7 @@ def collect_cloud_native_inventory(root: Path) -> dict[str, Any]:
 
 def build_cloud_native_audit_prompt(root: Path) -> str:
     inventory = collect_cloud_native_inventory(root)
-    return f"""You are bb-code auditing a multi-repo or cloud-native workspace.
+    return f"""You are Buildly Code auditing a multi-repo or cloud-native workspace.
 
 Treat each top-level folder as a potential microservice. Use the inventory below to produce a concise architecture audit with these sections:
 
@@ -1485,7 +1505,7 @@ def build_platform_report_prompt(
         },
         "localFindings": findings,
     }
-    return f"""You are bb-code writing a platform diagnostic and refactor report.
+    return f"""You are Buildly Code writing a platform diagnostic and refactor report.
 
 Use the evidence below to produce concise, evidence-backed recommendations for a single app or microservice platform.
 Cover performance, database/model design, gateway/cache efficiency, Kubernetes deployment health, bug risks, and refactor opportunities.
@@ -1841,6 +1861,32 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_static_file("service-worker.js", "application/javascript; charset=utf-8")
                 elif parsed.path in {"/icon.png", "/apple-touch-icon.png", "/favicon.ico"}:
                     self._send_logo_file()
+                elif parsed.path.startswith("/static/"):
+                    asset = _safe_path(STATIC_DIR, parsed.path.removeprefix("/static/"))
+                    self._send_static_file(str(asset.relative_to(STATIC_DIR)), mimetypes.guess_type(asset)[0] or "application/octet-stream")
+                elif parsed.path == "/api/project-library":
+                    self._send_json(project_library.read())
+                elif parsed.path == "/api/mcp/connections":
+                    self._send_json(mcp_connections.catalog(root))
+                elif parsed.path == "/api/providers":
+                    self._send_json(providers.hub_status(resolve_settings(session.settings_root)))
+                elif parsed.path == "/api/usage":
+                    query = parse_qs(parsed.query)
+                    self._send_json(usage.summary(str(root) if query.get("scope", [""])[0] == "workspace" else "", query.get("since", [""])[0]))
+                elif parsed.path == "/api/ide/tree":
+                    query = parse_qs(parsed.query)
+                    self._send_json(ide_workspace.directory_entries(root, query.get("path", [""])[0], int(query.get("offset", ["0"])[0])))
+                elif parsed.path == "/api/ide/files":
+                    self._send_json(ide_workspace.file_index(root, parse_qs(parsed.query).get("q", [""])[0]))
+                elif parsed.path == "/api/ide/file":
+                    self._send_json(ide_workspace.editor_file(root, parse_qs(parsed.query).get("path", [""])[0]))
+                elif parsed.path == "/api/ide/changes":
+                    self._send_json({"changes": ide_workspace.changed_files(root)})
+                elif re.fullmatch(r"/run-panel/runs/[^/]+/(activity|file)", parsed.path):
+                    _, run_id, action = parsed.path.rsplit("/", 2)
+                    runner = get_runner(session.settings_root)
+                    self._send_json(ide_workspace.agent_activity(runner, run_id) if action == "activity" else
+                                    ide_workspace.agent_file(runner, run_id, parse_qs(parsed.query).get("path", [""])[0]))
                 elif parsed.path == "/api/workspace":
                     self._send_json(collect_session_workspace(session))
                 elif parsed.path == "/api/context":
@@ -1904,8 +1950,14 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
             try:
                 root = session.root
                 if parsed.path == "/api/workspace":
+                    if get_runner(session.settings_root).active:
+                        raise ValueError("Cancel or finish the active agent run before changing projects.")
+                    close_runner(session.settings_root)
                     self._send_json(session.switch(str(payload.get("path", ""))))
                 elif parsed.path == "/api/repo":
+                    if get_runner(session.settings_root).active:
+                        raise ValueError("Cancel or finish the active agent run before changing repositories.")
+                    close_runner(session.settings_root)
                     self._send_json(session.switch_repo(str(payload.get("path", ""))))
                 elif parsed.path == "/api/settings":
                     self._send_json(update_settings(session.settings_root, payload))
@@ -1915,6 +1967,36 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(list_model_settings(session.settings_root, payload))
                 elif parsed.path == "/api/chat":
                     self._send_json(chat_with_model(root, payload, session.settings_root))
+                elif parsed.path == "/api/providers/key":
+                    self._send_json(providers.save_credential(str(payload.get("provider", "")), str(payload.get("key", "")), bool(payload.get("remember", True))))
+                elif parsed.path == "/api/providers/key/remove":
+                    self._send_json(providers.delete_credential(str(payload.get("provider", ""))))
+                elif parsed.path == "/api/providers/select":
+                    providers.select_provider(session.settings_root, str(payload.get("provider", "")), str(payload.get("model", "")), str(payload.get("base_url", "")), int(payload['timeout_seconds']) if 'timeout_seconds' in payload else None)
+                    self._send_json(providers.hub_status(resolve_settings(session.settings_root)))
+                elif parsed.path == "/api/project-library":
+                    self._send_json(project_library.update(payload))
+                elif parsed.path == "/api/ide/organize":
+                    runner = get_runner(session.settings_root)
+                    with runner.lock:
+                        if runner.active:
+                            raise ValueError("Finish or cancel the active agent run before reorganizing folders.")
+                        self._send_json(project_library.organize(root, payload))
+                elif parsed.path == "/api/mcp/save":
+                    self._send_json(mcp_connections.save(root, payload))
+                elif parsed.path == "/api/mcp/bind":
+                    self._send_json(mcp_connections.bind(root, payload))
+                elif parsed.path == "/api/mcp/remove":
+                    self._send_json(mcp_connections.remove(root, str(payload.get('id',''))))
+                elif parsed.path == "/api/mcp/key":
+                    self._send_json(mcp_connections.save_key(root, payload))
+                elif parsed.path == "/api/mcp/test":
+                    self._send_json(mcp_connections.probe(root, str(payload.get('id',''))))
+                elif parsed.path == "/api/ide/browse":
+                    self._send_json(ide_workspace.browse_projects(str(payload.get("path", ""))))
+                elif parsed.path == "/api/ide/save":
+                    self._send_json(ide_workspace.save_editor_file(root, str(payload.get("path", "")),
+                                        str(payload.get("content", "")), str(payload.get("revision", ""))))
                 elif parsed.path == "/api/apply-edit":
                     self._send_json(
                         write_workspace_file(root, str(payload.get("path", "")), str(payload.get("content", "")))
@@ -1954,7 +2036,7 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                 self.send_error(HTTPStatus.NOT_FOUND)
             except (ValueError, RuntimeError, OSError) as exc:
                 body = json.dumps({"error": str(exc)}).encode()
-                self.send_response(HTTPStatus.BAD_REQUEST)
+                self.send_response(HTTPStatus.CONFLICT if isinstance(exc, ide_workspace.FileConflict) else HTTPStatus.BAD_REQUEST)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -2064,6 +2146,7 @@ def render_report_html(rel_path: str, markdown: str) -> str:
     pre code {{ background: transparent; color: #d4d4d4; padding: 0; }}
     hr {{ border: 0; border-top: 1px solid var(--line); margin: 24px 0; }}
   </style>
+  <link rel="stylesheet" href="/static/ide.css">
 </head>
 <body>
   <main class="page">
@@ -2201,7 +2284,7 @@ APP_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>bb-code / Focus workspace</title>
+    <title>Buildly Code / Workspace</title>
     <link rel="manifest" href="/manifest.json">
     <link rel="icon" href="/icon.png" type="image/png">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -2363,11 +2446,12 @@ APP_HTML = r"""<!doctype html>
       .chat { width: 340px; }
     }
   </style>
+  <link rel="stylesheet" href="/static/ide.css">
 </head>
 <body>
     <div class="shell">
         <div class="titlebar">
-            <strong>bb-code</strong>
+            <img class="brand-logo" src="/static/buster-logo.png" alt="Buildly Code" title="Buildly Code">
             <span id="cwdDisplay" style="color:var(--muted);font-size:12px;padding-left:10px;max-width:28vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Loading...</span>
             <select id="recentWorkspaces" aria-label="Recent workspaces" style="max-width:24vw;background:#1b1b1b;color:var(--text);border:1px solid #4a4a4a;border-radius:3px;padding:4px 7px;font:inherit;">
                 <option value="">Recent workspaces</option>
@@ -2392,8 +2476,10 @@ APP_HTML = r"""<!doctype html>
         <div id="tree" class="tree"></div>
       </aside>
       <section class="editor">
-        <div class="tabs"><div id="activeTab" class="tab">Welcome</div></div>
-        <pre id="editor">// Open a file from Explorer, then ask bb-code for planning, debug help, or inline hints.</pre>
+        <div class="tabs" id="editorTabs"><div id="activeTab" class="tab">Welcome</div></div>
+        <div class="editor-content"><div id="breadcrumbs"><span>Open a file to begin</span><span id="editorActions"></span></div>
+          <div id="editorSurface"><pre id="editor">Open a repository, then choose a file. Press ⌘P / Ctrl+P to find a file.</pre></div>
+          <div id="diffSurface" hidden></div></div>
         <div class="bottom">
           <div class="panel-tabs"><button class="active" data-panel="diagnostics">Diagnostics</button><button data-panel="lint">Lint</button><button data-panel="context">Context</button><button data-panel="buildly">Buildly Way</button><button data-panel="runs">Runs</button></div>
           <div id="panelBody" class="panel-body">Loading diagnostics...</div>
@@ -2441,7 +2527,7 @@ APP_HTML = r"""<!doctype html>
 
         function loadRecentWorkspaces() {
             try {
-                const value = JSON.parse(localStorage.getItem(workspaceRecentKey()) || "[]");
+                const value = JSON.parse((window.bbPreferences || localStorage).getItem(workspaceRecentKey()) || "[]");
                 return Array.isArray(value) ? value.filter(item => typeof item === "string" && item.trim()) : [];
             } catch {
                 return [];
@@ -2449,7 +2535,7 @@ APP_HTML = r"""<!doctype html>
         }
 
         function saveRecentWorkspaces(workspaces) {
-            localStorage.setItem(workspaceRecentKey(), JSON.stringify(workspaces.slice(0, 8)));
+            (window.bbPreferences || localStorage).setItem(workspaceRecentKey(), JSON.stringify(workspaces.slice(0, 8)));
         }
 
         function rememberWorkspace(path) {
@@ -2462,6 +2548,7 @@ APP_HTML = r"""<!doctype html>
 
         function renderRecentWorkspaces() {
             const select = $("recentWorkspaces");
+            if (!select) return;
             if (!select) return;
             const recent = loadRecentWorkspaces();
             select.innerHTML = `<option value="">Recent workspaces</option>${recent.map(path => `<option value="${escapeHtml(path)}">${escapeHtml(path)}</option>`).join("")}`;
@@ -2492,10 +2579,9 @@ APP_HTML = r"""<!doctype html>
             $("workspacePath").value = data.root;
             $("cwdDisplay").textContent = data.root;
             rememberWorkspace(data.root);
-            $("activeTab").textContent = "Welcome";
-            $("editor").textContent = "// Open a file from Explorer, then ask bb-code for planning, debug help, or inline hints.";
+            if ($("activeTab")) $("activeTab").textContent = "Welcome";
+            $("editor").textContent = "// Open a file from Explorer, then ask Buildly Code for planning, debug help, or inline hints.";
             showExplorer();
-            await loadPanel("diagnostics");
             await refreshAgentRuns();
             setStatus(`Workspace ${data.name}`);
         }
@@ -3546,11 +3632,17 @@ APP_HTML = r"""<!doctype html>
 
         renderRecentWorkspaces();
 
-    loadWorkspace().catch(err => {
+    window.baseLoadWorkspace = loadWorkspace;
+    window.initialWorkspaceLoad = loadWorkspace().catch(err => {
       $("editor").textContent = String(err);
       setStatus("Error");
     });
   </script>
+  <script src="/static/vendor/monaco/vs/loader.js"></script>
+  <script src="/static/ide.js"></script>
+  <script src="/static/providers.js"></script>
+  <script src="/static/projects.js"></script>
+  <script src="/static/mcp.js"></script>
 </body>
 </html>
 """

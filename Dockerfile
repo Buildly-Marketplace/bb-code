@@ -13,7 +13,7 @@ WORKDIR /app
 COPY pyproject.toml README.md LICENSE ./
 COPY bb_code ./bb_code
 RUN python -m pip install --no-cache-dir . \
-    && bb-code opencode install --prefix /opt/bb-code-opencode \
+    && bcode --cli -- opencode install --prefix /opt/bb-code-opencode \
     && useradd --create-home --uid 10001 bbcode \
     && mkdir /workspace && chown bbcode:bbcode /workspace
 
@@ -22,4 +22,4 @@ USER bbcode
 WORKDIR /workspace
 EXPOSE 8791
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["build", "--host", "0.0.0.0", "--port", "8791", "--no-open", "."]
+CMD ["bcode", "--web", "--host", "0.0.0.0", "--port", "8791", "--no-open", "."]

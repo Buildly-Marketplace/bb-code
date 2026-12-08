@@ -7,9 +7,11 @@ from typing import Any
 import requests
 
 from .model_pool import MODEL_POOL
+from .providers import PROVIDERS, credential
+from . import usage
 
-DEFAULT_OLLAMA_URL = "http://localhost:11434"
-DEFAULT_MODEL = "qwen2.5-coder:7b"
+DEFAULT_OLLAMA_URL = "http://alderaan.home:11434"
+DEFAULT_MODEL = "qwen3.5:9b"
 
 
 class ModelError(RuntimeError):
@@ -70,6 +72,7 @@ class OllamaClient:
             )
 
         data = response.json()
+        usage.record("ollama", self.model, data)
         output = str(data.get("response", "")).strip()
         if not output:
             raise ModelError("Ollama returned an empty response.")
@@ -128,17 +131,17 @@ class SpecialistClient:
 class OpenAICompatibleClient:
     base_url: str
     model: str
+    provider_name: str = "openai-compatible"
     api_key_env_var: str = "OPENAI_API_KEY"
     timeout_seconds: int = 120
 
     def generate(self, prompt: str) -> str:
-        api_key = os.getenv(self.api_key_env_var)
+        api_key = credential(self.provider_name, self.api_key_env_var)
         if not api_key:
-            raise ModelError(f"Environment variable `{self.api_key_env_var}` is not set.")
+            raise ModelError(f"Add a {self.provider_name} API key in Providers or set `{self.api_key_env_var}`.")
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": [{"role": "user", "content": prompt}],
-            "temperature": 0.2,
         }
         try:
             response = requests.post(
@@ -158,6 +161,7 @@ class OpenAICompatibleClient:
             raise ModelError(f"Remote API returned HTTP {response.status_code}: {response.text[:300]}")
 
         data = response.json()
+        usage.record(self.provider_name, self.model, data.get("usage"))
         choices = data.get("choices", [])
         if not choices:
             raise ModelError("Remote API returned no choices.")
@@ -168,9 +172,9 @@ class OpenAICompatibleClient:
         return output
 
     def list_models(self) -> list[str]:
-        api_key = os.getenv(self.api_key_env_var)
+        api_key = credential(self.provider_name, self.api_key_env_var)
         if not api_key:
-            raise ModelError(f"Environment variable `{self.api_key_env_var}` is not set.")
+            raise ModelError(f"Add a {self.provider_name} API key in Providers or set `{self.api_key_env_var}`.")
         try:
             response = requests.get(
                 f"{self.base_url.rstrip('/')}/models",
@@ -194,3 +198,51 @@ class OpenAICompatibleClient:
                 if isinstance(item, dict) and item.get("id"):
                     models.append(str(item["id"]))
         return sorted(models)
+
+
+@dataclass(frozen=True)
+class AnthropicClient:
+    model: str
+    timeout_seconds: int = 120
+    base_url: str = "https://api.anthropic.com/v1"
+
+    def _headers(self) -> dict:
+        key = credential('anthropic')
+        if not key:
+            raise ModelError('Add a Claude API key in Providers or set ANTHROPIC_API_KEY.')
+        return {'x-api-key':key,'anthropic-version':'2023-06-01','content-type':'application/json'}
+
+    def generate(self, prompt: str) -> str:
+        try:
+            response = requests.post(self.base_url.rstrip('/') + '/messages', headers=self._headers(),
+                json={'model':self.model,'max_tokens':4096,'messages':[{'role':'user','content':prompt}]},
+                timeout=self.timeout_seconds)
+        except requests.RequestException as exc:
+            raise ModelError('Could not connect to Claude. Check the connection and try again.') from exc
+        if response.status_code >= 400:
+            raise ModelError(f'Claude returned HTTP {response.status_code}. Check the API key and selected model.')
+        data = response.json()
+        usage.record('anthropic', self.model, data.get('usage'))
+        text = '\n'.join(block.get('text','') for block in data.get('content',[]) if block.get('type') == 'text').strip()
+        if not text:
+            raise ModelError('Claude returned no text response.')
+        return text
+
+    def list_models(self) -> list[str]:
+        models = []
+        after = None
+        try:
+            for _ in range(10):
+                params = {'limit':100}
+                if after: params['after_id'] = after
+                response = requests.get(self.base_url.rstrip('/') + '/models',headers=self._headers(),params=params,timeout=10)
+                if response.status_code >= 400:
+                    raise ModelError(f'Claude model discovery returned HTTP {response.status_code}.')
+                data = response.json()
+                models.extend(str(model['id']) for model in data.get('data',[]) if model.get('id'))
+                if not data.get('has_more'): break
+                after = data.get('last_id')
+                if not after: break
+        except requests.RequestException as exc:
+            raise ModelError('Could not retrieve Claude models.') from exc
+        return sorted(set(models))

@@ -23,14 +23,14 @@ def find_binary() -> str:
 
 def check_binary(binary: str) -> str:
     if not binary:
-        raise ValueError("Install the agent runtime with bb-code opencode install.")
+        raise ValueError("Install the agent runtime with bcode --cli -- opencode install.")
     try:
         result = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20, check=True)
     except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError("Could not run OpenCode. Run bb-code opencode install or set BB_CODE_OPENCODE_BIN.") from exc
+        raise ValueError("Could not run OpenCode. Run bcode --cli -- opencode install or set BB_CODE_OPENCODE_BIN.") from exc
     version = result.stdout.strip()
     if version != SUPPORTED_VERSION:
-        raise ValueError(f"This adapter requires OpenCode {SUPPORTED_VERSION}; found {version!r}. Run bb-code opencode install.")
+        raise ValueError(f"This adapter requires OpenCode {SUPPORTED_VERSION}; found {version!r}. Run bcode --cli -- opencode install.")
     return version
 
 

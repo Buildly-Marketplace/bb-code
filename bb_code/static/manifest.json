@@ -1,6 +1,6 @@
 {
-  "name": "bb-code Workspace",
-  "short_name": "bb-code",
+  "name": "Buildly Code Workspace",
+  "short_name": "Buildly Code",
   "start_url": ".",
   "display": "standalone",
   "background_color": "#1e1e1e",
@@ -12,7 +12,7 @@
       "src": "/icon.png",
       "sizes": "1024x1024",
       "type": "image/png",
-      "purpose": "any maskable"
+      "purpose": "any"
     }
   ]
 }

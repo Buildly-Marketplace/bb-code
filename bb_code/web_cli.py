@@ -9,7 +9,7 @@ from .web_ui import serve_workspace
 
 
 app = typer.Typer(
-    help="Open the bb-code VS Code-like workspace UI.",
+    help="Open the Buildly Code VS Code-like workspace UI.",
     invoke_without_command=True,
     no_args_is_help=False,
 )

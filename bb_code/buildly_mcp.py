@@ -89,7 +89,7 @@ def buildly_mcp_status(settings: Any) -> dict[str, Any]:
             error = "Buildly MCP is configured for local-only mode and is not enabled by default."
         else:
             status = "configured"
-            error = "Buildly MCP runtime is not available in bb-code yet."
+            error = "Configure and test this server in MCP Connections. Enabled tools run through approval-gated Agent sessions."
 
     return {
         "enabled": is_buildly_enabled(settings),
@@ -135,7 +135,7 @@ def call_tool(settings: Any, tool_name: str, arguments: dict[str, Any]) -> dict[
         "arguments": arguments,
         "buildlyStatus": status.get("status"),
         "output": None,
-        "error": "bb-code does not execute Buildly MCP tools yet.",
+        "error": "Direct tool calls are unsupported here. Enable the server in MCP Connections and use Agent mode for approval-gated execution.",
     }
 
 

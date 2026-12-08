@@ -1,0 +1,46 @@
+import AppKit
+import WebKit
+
+// Opt-in release-binary QA. It observes the real WKWebView and opens Settings;
+// it never approves tools, submits a task, or exports the session token.
+@MainActor
+enum NativeSmoke {
+    static var started = false
+    static func inspect(_ web: WKWebView) {
+        let args = CommandLine.arguments
+        guard !started, let i = args.firstIndex(of: "--ui-smoke-output"), args.count > i + 1 else { return }
+        started = true
+        let output = URL(fileURLWithPath: args[i + 1])
+        Task {
+            do {
+                var ready = false
+                for _ in 0..<60 {
+                    let value = try await web.evaluateJavaScript("Boolean(document.querySelector('#send') && !document.querySelector('#send').disabled && document.querySelector('#cwdDisplay').textContent)")
+                    if value as? Bool == true { ready = true; break }
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                guard ready else { throw NSError(domain: "NativeSmoke", code: 1, userInfo: [NSLocalizedDescriptionKey: "Workspace UI did not become ready"]) }
+                _ = try await web.evaluateJavaScript("document.querySelector('[data-view=settings]').click()")
+                var report: [String: Any] = [:]
+                for _ in 0..<40 {
+                    let value = try await web.evaluateJavaScript("JSON.stringify({workspace:document.querySelector('#cwdDisplay')?.textContent, composer:!!document.querySelector('#prompt'), model:document.querySelector('#settingsModel')?.value, endpoint:document.querySelector('#settingsOllamaUrl')?.value, discovery:(document.querySelector('#providerHub')||document.querySelector('#tree'))?.textContent.includes('Model discovery: pass'), title:document.title, nativeWebKit:true})")
+                    if let text = value as? String, let data = text.data(using: .utf8), let parsed = try JSONSerialization.jsonObject(with: data) as? [String: Any], parsed["model"] != nil {
+                        report = parsed
+                        if parsed["discovery"] as? Bool == true { break }
+                    }
+                    try await Task.sleep(nanoseconds: 500_000_000)
+                }
+                guard !report.isEmpty else { throw NSError(domain: "NativeSmoke", code: 2, userInfo: [NSLocalizedDescriptionKey: "Model Settings did not render"]) }
+                let image = try await web.takeSnapshot(configuration: nil)
+                if let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff), let png = bitmap.representation(using: .png, properties: [:]) {
+                    try png.write(to: output.deletingPathExtension().appendingPathExtension("png"))
+                }
+                report["passed"] = report["discovery"] as? Bool == true
+                try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]).write(to: output)
+            } catch {
+                let data = try? JSONSerialization.data(withJSONObject: ["passed": false, "error": error.localizedDescription])
+                try? data?.write(to: output)
+            }
+        }
+    }
+}

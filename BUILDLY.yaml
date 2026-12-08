@@ -1,9 +1,9 @@
-name: bb-code
-slug: bb-code
-version: 0.1.0
+name: Buildly Code
+slug: buildly-code
+version: 0.3.0
 summary: Local-first AI coding workspace with multi-repo, model, Kubernetes, and platform diagnostics.
 description: |
-  bb-code is a Buildly Marketplace coding assistant and local web workspace. It provides
+  Buildly Code is a Buildly Marketplace coding assistant and local web workspace. It provides
   repository exploration, model configuration, Ollama or remote OpenAI-compatible routing,
   cloud-native service inventory, read-only Kubernetes diagnostics, and Markdown/HTML
   platform reports for app and microservice refactor planning.
@@ -11,10 +11,10 @@ license: BSL-1.1
 categories: [developer-tools, ai, kubernetes, diagnostics, cloud-native]
 targets:
   - type: python-cli
-    package: bb-code
-    commands: ["bb-code", "build"]
+    package: buildly-code
+    commands: ["bcode"]
   - type: local-web
-    command: build --no-open --port 8791 .
+    command: bcode --web --no-open --port 8791 .
     ports: ["8791:8791"]
 requirements:
   cpu: "250m+"

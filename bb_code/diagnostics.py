@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .model_router import ModelError, OllamaClient
+from .subprocess_entry import project_python
 from .repo_context import scan_repository
 from .settings import AgentSettings, settings_path
 from .utils import context_path, ensure_bb_dirs, relative
@@ -32,7 +33,7 @@ class DiagnosticReport:
         return any(result.status == "fail" for result in self.results)
 
     def to_markdown(self) -> str:
-        lines = ["# bb-code Diagnostic Report", ""]
+        lines = ["# Buildly Code Diagnostic Report", ""]
         if self.error_context:
             lines.extend(["## Error Context", "", "```text", self.error_context.strip(), "```", ""])
         lines.append("## Checks")
@@ -127,7 +128,7 @@ class SelfDiagnosticEngine:
             "bb workspace",
             "fail",
             ".bb workspace directories are missing.",
-            "Run `bb-code init` or approve the safe repair.",
+            "Run `bcode --cli -- init` or approve the safe repair.",
             "create-bb-workspace",
         )
 
@@ -139,7 +140,7 @@ class SelfDiagnosticEngine:
             "Settings file",
             "warn",
             "No .bb/settings.json file found.",
-            "Run `bb-code onboard` or `bb-code settings set`.",
+            "Run `bcode --cli -- onboard` or `bcode --cli -- settings set`.",
         )
 
     def _check_context_file(self) -> DiagnosticResult:
@@ -150,7 +151,7 @@ class SelfDiagnosticEngine:
             "Repository context",
             "warn",
             ".bb/context.md does not exist.",
-            "Run `bb-code understand` or approve the safe repair.",
+            "Run `bcode --cli -- understand` or approve the safe repair.",
             "regenerate-context",
         )
 
@@ -172,7 +173,7 @@ class SelfDiagnosticEngine:
     def _check_pytest_available(self) -> DiagnosticResult:
         try:
             completed = subprocess.run(
-                [sys.executable, "-m", "pytest", "--version"],
+                [project_python(self.repo_root), "-m", "pytest", "--version"],
                 cwd=self.repo_root,
                 capture_output=True,
                 text=True,
@@ -208,7 +209,7 @@ class SelfDiagnosticEngine:
                 "Ollama connection",
                 "fail",
                 str(exc),
-                "Run `bb-code settings test` after checking URL/model settings.",
+                "Run `bcode --cli -- settings test` after checking URL/model settings.",
             )
         return DiagnosticResult(
             "Ollama connection",
