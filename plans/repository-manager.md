@@ -6,4 +6,4 @@ After the directory move, verify the CLI from the new locations first. Keep the 
 2. Improve isolation before broadening the scope of automated tasks. Execute generated tests with a restricted filesystem, network and credentials. Add support for multi-module fixes only after the single-module workflow is reliable.
 3. Add a review screen for API fallback with exact outgoing content, a per-project spend ceiling, usage by stable repository identity and rule revocation. Test one live request per provider only with approval. Keep local inference as the default.
 4. Rebuild and smoke-test the Mac installer from the new location. Confirm the bundled launcher can find GitHub CLI and the selected project interpreter. Leave existing coding clients installed until the API workflow covers the user's daily tasks.
-5. PR #1185 merged. Change the website preview link to the default branch README. Reconcile local-only Tola files from backup before retiring any old checkout.
+5. PR #1185 merged and the website now links to the default branch README. Reconcile local-only Tola files from backup before retiring any old checkout.

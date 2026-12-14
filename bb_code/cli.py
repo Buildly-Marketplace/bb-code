@@ -11,6 +11,8 @@ from rich.text import Text
 
 from .repo_cli import repo_app
 from .model_router import (
+    PROVIDER_DEFAULTS,
+    SUPPORTED_PROVIDERS,
     ModelError,
     ModelNotFoundError,
     ModelTimeoutError,
@@ -18,6 +20,7 @@ from .model_router import (
     OllamaNotRunningError,
     OpenAICompatibleClient,
     SpecialistClient,
+    create_client,
 )
 from .diagnostics import SelfDiagnosticEngine
 from .planner import create_plan
@@ -110,7 +113,10 @@ def show_settings() -> None:
 def set_settings(
     provider: Annotated[
         str | None,
-        typer.Option("--provider", help="Model provider: ollama, openai-compatible, buildly, buster, or buildly/buster."),
+        typer.Option(
+            "--provider",
+            help=f"Model provider. One of: {', '.join(SUPPORTED_PROVIDERS)}.",
+        ),
     ] = None,
     ollama_url: Annotated[
         str | None,
@@ -118,15 +124,15 @@ def set_settings(
     ] = None,
     api_base_url: Annotated[
         str | None,
-        typer.Option("--api-base-url", help="OpenAI-compatible API base URL, for example https://api.openai.com/v1."),
+        typer.Option("--api-base-url", help="Remote API base URL (openai, anthropic, openai-compatible)."),
     ] = None,
     api_key_env_var: Annotated[
         str | None,
-        typer.Option("--api-key-env-var", help="Environment variable containing the BYO API key."),
+        typer.Option("--api-key-env-var", help="Environment variable holding the remote API key."),
     ] = None,
     model: Annotated[
         str | None,
-        typer.Option("--model", "-m", help="Default model name."),
+        typer.Option("--model", "-m", help="Default model name for the selected provider."),
     ] = None,
     timeout: Annotated[
         int | None,
@@ -158,8 +164,8 @@ def set_settings(
     current = load_settings(repo_root)
     next_provider = provider or current.provider
     normalized = _normalize_provider(next_provider)
-    if normalized not in {"ollama", "openai-compatible", "buildly", "buster", "buildly/buster"}:
-        console.print("[red]Unsupported provider.[/red] Use `ollama`, `openai-compatible`, `buildly`, `buster`, or `buildly/buster`.")
+    if normalized not in {*SUPPORTED_PROVIDERS, "buildly", "buster", "buildly/buster"}:
+        console.print("[red]Unsupported provider.[/red] See settings providers.")
         raise typer.Exit(code=1)
     updated = current.with_overrides(
         provider=normalized,
@@ -183,6 +189,18 @@ def test_settings() -> None:
     """Test the configured model provider."""
     settings = resolve_settings(Path.cwd())
     _test_settings(settings)
+
+
+@settings_app.command("providers")
+def list_providers() -> None:
+    """List supported model providers and how to configure each one."""
+    for name in SUPPORTED_PROVIDERS:
+        defaults = PROVIDER_DEFAULTS[name]
+        env_var = defaults["api_key_env_var"] or "(none — local)"
+        console.print(f"[bold]{name}[/bold]")
+        console.print(f"  default model: {defaults['model']}")
+        console.print(f"  default base url: {defaults['base_url'] or '(none — set --api-base-url)'}")
+        console.print(f"  API key env var: {env_var}")
 
 
 @app.command()
@@ -232,11 +250,7 @@ def plan(
         timeout_seconds=timeout,
     )
     context_markdown = target_context.read_text(encoding="utf-8")
-    client = OllamaClient(
-        base_url=settings.ollama_url,
-        model=settings.model,
-        timeout_seconds=settings.timeout_seconds,
-    )
+    client = create_client(settings.provider_config_for_mode("plan"))
 
     try:
         target = create_plan(repo_root, task_description, context_markdown, client)
@@ -375,7 +389,6 @@ def ui(
 def _normalize_provider(value: str) -> str:
     text = str(value or "").strip().lower()
     aliases = {
-        "openai": "openai-compatible",
         "buildly/buster": "buildly/buster",
         "buster": "buster",
     }
@@ -415,25 +428,15 @@ def _test_settings(settings: AgentSettings) -> None:
         console.print("[yellow]Use MCP Connections in the workspace to test this server.[/yellow]")
         _report_buildly_status_cli(settings)
         return
-    if settings.provider == "ollama":
-        client = OllamaClient(
-            base_url=settings.ollama_url,
-            model=settings.model,
-            timeout_seconds=settings.timeout_seconds,
-        )
-    elif settings.provider == "openai-compatible":
-        client = OpenAICompatibleClient(
-            base_url=settings.api_base_url,
-            model=settings.model,
-            api_key_env_var=settings.api_key_env_var,
-            timeout_seconds=settings.timeout_seconds,
-        )
-    elif _normalize_provider(settings.provider) in {"buildly", "buster", "buildly/buster"}:
-        console.print("[yellow]Use MCP Connections in the workspace to test this server.[/yellow]")
-        _report_buildly_status_cli(settings)
-        return
-    else:
+    if settings.provider not in SUPPORTED_PROVIDERS:
         console.print(f"[red]Unsupported provider:[/red] {settings.provider}")
+        console.print(f"Choose one of: {', '.join(SUPPORTED_PROVIDERS)}")
+        raise typer.Exit(code=1)
+    config = settings.provider_config()
+    try:
+        client = create_client(config)
+    except ModelError as exc:
+        console.print(f"[red]Provider test failed:[/red] {exc}")
         raise typer.Exit(code=1)
     try:
         if isinstance(client, OllamaClient):
@@ -454,8 +457,8 @@ def _test_settings(settings: AgentSettings) -> None:
     except ModelError as exc:
         console.print(f"[red]Provider test failed:[/red] {exc}")
         raise typer.Exit(code=1)
-    endpoint = settings.ollama_url if settings.provider == "ollama" else settings.api_base_url
-    console.print(f"[green]Connected to[/green] {endpoint} [green]with model[/green] {settings.model}")
+    endpoint = config.base_url
+    console.print(f"[green]Connected to[/green] {endpoint} [green]with model[/green] {config.model}")
 
 
 def is_buildly_mcp_settings(settings: AgentSettings) -> bool:

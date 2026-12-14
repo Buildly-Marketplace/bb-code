@@ -11,7 +11,7 @@
 git clone --branch master git@github.com:toladata/TolaGrants.git TolaGrants-review
 ```
 
-- The [website](https://github.com/toladata/website) is independent. Its main branch publishes to GitHub Pages. Moving the local website checkout has no effect on the public site.
+- The [primary website](https://github.com/toladata-ce/toladata-ce.github.io) publishes from master to https://toladata-ce.github.io/. Keep both the toladata-ce.github.io and website checkouts. The latter serves the secondary address.
 
 ## After moving
 

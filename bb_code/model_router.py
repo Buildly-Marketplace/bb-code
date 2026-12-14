@@ -202,14 +202,15 @@ class OpenAICompatibleClient:
 
 @dataclass(frozen=True)
 class AnthropicClient:
-    model: str
+    model: str = "claude-sonnet-5"
+    api_key_env_var: str = "ANTHROPIC_API_KEY"
     timeout_seconds: int = 120
     base_url: str = "https://api.anthropic.com/v1"
 
     def _headers(self) -> dict:
-        key = credential('anthropic')
+        key = credential('anthropic') if self.api_key_env_var == 'ANTHROPIC_API_KEY' else os.getenv(self.api_key_env_var)
         if not key:
-            raise ModelError('Add a Claude API key in Providers or set ANTHROPIC_API_KEY.')
+            raise ModelError(f'Add a Claude API key in Providers or set {self.api_key_env_var}.')
         return {'x-api-key':key,'anthropic-version':'2023-06-01','content-type':'application/json'}
 
     def generate(self, prompt: str) -> str:
@@ -246,3 +247,56 @@ class AnthropicClient:
         except requests.RequestException as exc:
             raise ModelError('Could not retrieve Claude models.') from exc
         return sorted(set(models))
+
+
+@dataclass(frozen=True)
+class ProviderConfig:
+    provider: str
+    base_url: str
+    model: str
+    api_key_env_var: str
+    timeout_seconds: int = 120
+
+
+PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
+    "ollama": {"base_url": DEFAULT_OLLAMA_URL, "model": DEFAULT_MODEL, "api_key_env_var": ""},
+    "openai-compatible": {"base_url": "", "model": DEFAULT_MODEL, "api_key_env_var": "OPENAI_API_KEY"},
+    "openai": {"base_url": "https://api.openai.com/v1", "model": "gpt-4.1", "api_key_env_var": "OPENAI_API_KEY"},
+    "anthropic": {
+        "base_url": "https://api.anthropic.com",
+        "model": "claude-sonnet-5",
+        "api_key_env_var": "ANTHROPIC_API_KEY",
+    },
+}
+
+SUPPORTED_PROVIDERS: tuple[str, ...] = tuple(PROVIDER_DEFAULTS)
+
+
+def create_client(config: ProviderConfig) -> "OllamaClient | OpenAICompatibleClient | AnthropicClient":
+    if config.provider == "ollama":
+        return OllamaClient(
+            base_url=config.base_url or DEFAULT_OLLAMA_URL,
+            model=config.model or DEFAULT_MODEL,
+            timeout_seconds=config.timeout_seconds,
+        )
+    if config.provider in {"openai", "anthropic"}:
+        if config.base_url and config.base_url.rstrip("/") not in {PROVIDERS[config.provider]["base_url"], PROVIDER_DEFAULTS[config.provider]["base_url"]}:
+            raise ModelError("Use the official provider endpoint or configure a separate compatible provider.")
+    if config.provider == "anthropic":
+        return AnthropicClient(
+            base_url=(config.base_url or PROVIDER_DEFAULTS["anthropic"]["base_url"]).rstrip("/").removesuffix("/v1") + "/v1",
+            model=config.model or PROVIDER_DEFAULTS["anthropic"]["model"],
+            api_key_env_var=config.api_key_env_var if config.api_key_env_var not in {"", "OPENAI_API_KEY"} else "ANTHROPIC_API_KEY",
+            timeout_seconds=config.timeout_seconds,
+        )
+    if config.provider in ("openai", "openai-compatible"):
+        if not config.base_url:
+            raise ModelError(f"Remote API base URL is required for provider `{config.provider}`.")
+        return OpenAICompatibleClient(
+            base_url=config.base_url,
+            model=config.model,
+            provider_name=config.provider,
+            api_key_env_var=config.api_key_env_var or "OPENAI_API_KEY",
+            timeout_seconds=config.timeout_seconds,
+        )
+    raise ModelError(f"Unsupported provider `{config.provider}`.")

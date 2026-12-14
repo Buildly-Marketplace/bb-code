@@ -4,7 +4,7 @@ from pathlib import Path
 
 from typer.testing import CliRunner
 
-from bb_code import cli
+from bb_code import cli, model_router
 
 
 runner = CliRunner()
@@ -79,7 +79,7 @@ Add login.
 - Which auth provider?
 """
 
-    monkeypatch.setattr(cli, "OllamaClient", FakeClient)
+    monkeypatch.setattr(model_router, "OllamaClient", FakeClient)
 
     result = runner.invoke(cli.app, ["plan", "Add login system"], catch_exceptions=False)
 
@@ -99,7 +99,7 @@ def test_plan_handles_ollama_not_running(tmp_path: Path, monkeypatch) -> None:
         def generate(self, prompt: str) -> str:
             raise cli.OllamaNotRunningError("offline")
 
-    monkeypatch.setattr(cli, "OllamaClient", BrokenClient)
+    monkeypatch.setattr(model_router, "OllamaClient", BrokenClient)
 
     result = runner.invoke(cli.app, ["plan", "Add login system"])
 
@@ -117,7 +117,7 @@ def test_plan_handles_missing_model(tmp_path: Path, monkeypatch) -> None:
         def generate(self, prompt: str) -> str:
             raise cli.ModelNotFoundError("missing")
 
-    monkeypatch.setattr(cli, "OllamaClient", MissingModelClient)
+    monkeypatch.setattr(model_router, "OllamaClient", MissingModelClient)
 
     result = runner.invoke(cli.app, ["plan", "Add login system", "--model", "missing:model"])
 
@@ -136,7 +136,7 @@ def test_plan_handles_model_timeout(tmp_path: Path, monkeypatch) -> None:
         def generate(self, prompt: str) -> str:
             raise cli.ModelTimeoutError(f"timed out after {self.timeout_seconds}")
 
-    monkeypatch.setattr(cli, "OllamaClient", TimeoutClient)
+    monkeypatch.setattr(model_router, "OllamaClient", TimeoutClient)
 
     result = runner.invoke(cli.app, ["plan", "Add login system", "--timeout", "1"])
 
@@ -244,3 +244,12 @@ def test_diagnose_repair_requires_approval(tmp_path: Path, monkeypatch) -> None:
 
     assert result.exit_code == 1
     assert "requires explicit approval" in result.output
+
+
+def test_official_openai_selection_keeps_provider_identity(tmp_path, monkeypatch):
+    from bb_code.settings import load_settings
+
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(cli.app, ["settings", "set", "--provider", "openai", "--model", "gpt-4.1"])
+    assert result.exit_code == 0, result.output
+    assert load_settings(tmp_path).provider_config().provider == "openai"
