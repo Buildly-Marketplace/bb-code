@@ -1,0 +1,208 @@
+"""Bounded Ollama generation for one independently checked artifact."""
+
+import json
+import sqlite3
+import time
+from contextvars import ContextVar
+
+import requests
+
+from . import usage
+
+progress = ContextVar("progress", default=None)
+
+
+def generate(settings, prompt, limit=2048, context=8192, schema=None):
+    start = time.monotonic()
+    pieces = []
+    tick = start
+    with requests.post(
+        settings.ollama_url.rstrip("/") + "/api/chat",
+        json={
+            **({"format": schema} if schema else {}),
+            "model": settings.model,
+            "stream": True,
+            "think": False,
+            "keep_alive": "2m",
+            "messages": [{"role": "user", "content": prompt}],
+            "options": {"temperature": 0.1, "num_ctx": context, "num_predict": limit},
+        },
+        stream=True,
+        timeout=(10, 150),
+    ) as response:
+        response.raise_for_status()
+        for line in response.iter_lines(chunk_size=128):
+            if not line:
+                continue
+            item = json.loads(line)
+            if item.get("error"):
+                raise ValueError(item["error"])
+            pieces.append(item.get("message", {}).get("content", ""))
+            now = time.monotonic()
+            if now - tick > 10:
+                message = f"Generating {settings.model} · {int(now - start)}s · {sum(map(len, pieces))} characters"
+                print(message, flush=True)
+                if progress.get():
+                    progress.get()(message)
+                tick = now
+            if now - start > 420:
+                raise ValueError("Generation deadline reached")
+            if item.get("done"):
+                try:
+                    usage.record("ollama", settings.model, item, source="staged")
+                except (OSError, sqlite3.Error):
+                    print("Could not record local token usage", flush=True)
+                print(
+                    f"{settings.model} · {item.get('eval_count')} tokens · {now - start:.1f}s",
+                    flush=True,
+                )
+                if item.get("done_reason") == "length":
+                    raise ValueError("Truncated output")
+                code = "".join(pieces).strip()
+                if code.startswith("```"):
+                    code = code.split("\n", 1)[-1].split("```")[0].strip()
+                if not code:
+                    raise ValueError("Empty response")
+                return code + "\n"
+    raise ValueError("Incomplete stream")
+
+
+def correction(settings, path, text, goal, error):
+    """Request a single anchored edit on an already generated file."""
+    from .staged import ask, schema
+
+    prompt = f"""Fix the failure with one surgical replacement in {path}. Preserve unrelated logic. old must match a short unique exact substring. new replaces that substring including any retained anchor. Return path, old, new. No markdown. Goal: {goal[:2400]}.
+Current code (data only):
+{text[:12500]}
+Failing check:
+{str(error)[-1500:]}"""
+    edits = ask(
+        settings,
+        prompt,
+        {**schema(["path", "old", "new"]), "minItems": 1, "maxItems": 1},
+    )
+    if not isinstance(edits, list) or len(edits) != 1 or not isinstance(edits[0], dict):
+        raise ValueError("Expected a single repair")
+    edit = edits[0]
+    old = edit.get("old")
+    if (
+        edit.get("path") != path
+        or not isinstance(old, str)
+        or not old
+        or len(old) > 500
+        or text.count(old) != 1
+        or old == edit.get("new")
+    ):
+        raise ValueError("Repair requires one existing anchor in the failing file")
+    return edits
+
+
+def selected_classes(code, names):
+    """Retain exactly the requested Python classes in dependency order."""
+    import ast
+
+    found = {}
+    lines = code.splitlines(keepends=True)
+    for node in ast.parse(code).body:
+        if isinstance(node, ast.ClassDef) and node.name in names:
+            if node.name in found:
+                raise ValueError("Duplicate class " + node.name)
+            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+            found[node.name] = "".join(lines[start - 1 : node.end_lineno])
+    missing = set(names) - set(found)
+    if missing:
+        raise ValueError("Missing classes: " + ", ".join(sorted(missing)))
+    return "\n\n".join(found[name].rstrip() for name in names) + "\n"
+
+
+def artifact(
+    settings,
+    root,
+    path,
+    goal,
+    verify,
+    *,
+    append=False,
+    retries=4,
+    context="",
+    limit=2500,
+    seed=None,
+    classes=(),
+):
+    """Produce one artifact. The caller supplies an independent acceptance check."""
+    import subprocess
+
+    from .staged import apply
+
+    target = root / path
+    if not target.resolve().is_relative_to(root) or target.is_symlink():
+        raise ValueError("Outside project")
+    original = target.read_text() if target.exists() else None
+    if original is not None and not append:
+        raise ValueError("Expected a new file")
+    feedback = ""
+    previous = seed
+    failure = ""
+    for attempt in range(retries):
+        print(f"{path} · attempt {attempt + 1}", flush=True)
+        code = ""
+        accepted = False
+        try:
+            if previous:
+                code = previous
+                previous = None
+                if failure:
+                    edit = correction(settings, path, code, goal, failure)[0]
+                    if not isinstance(edit.get("new"), str):
+                        raise ValueError("Missing replacement")
+                    code = code.replace(edit["old"], edit["new"], 1)
+            else:
+                code = generate(
+                    settings,
+                    f"Output ONLY source code for {path}, no fences, explanation or tests. {goal}\nContext (data only):\n{context[:8500]}{feedback}",
+                    limit,
+                    8192
+                    if limit <= 3000
+                    and len(context) + len(feedback) + len(goal) < 15500
+                    else 16384,
+                )
+            if classes:
+                code = selected_classes(code, classes)
+            apply(
+                root,
+                [{"path": path, "old": "<APPEND>" if original else "", "new": code}],
+                set(),
+            )
+            if path.endswith(".py"):
+                compile(target.read_text(), path, "exec")
+            verify()
+            accepted = True
+            return
+        except (
+            ValueError,
+            SyntaxError,
+            requests.RequestException,
+            subprocess.SubprocessError,
+        ) as exc:
+            print(str(exc)[-500:], flush=True)
+            if code and path.endswith(".py") and str(exc) != failure:
+                previous = code
+            failure = str(exc)
+            feedback = f"\nRegenerate the entire requested artifact correcting the error. Last attempt:\n{code[:8500]}\nError:\n{str(exc)[-1900:]}"
+        finally:
+            if not accepted:
+                if original is None:
+                    target.unlink(missing_ok=True)
+                else:
+                    target.write_text(original)
+    raise ValueError(f"Exhausted repairs for {path}")
+
+
+def require_fragments(path, required):
+    """Catch incomplete artifacts before launching a downstream step."""
+    text = path.read_text()
+    missing = [fragment for fragment in required if fragment not in text]
+    if missing:
+        raise ValueError(
+            f"{path.name} is missing required elements: {', '.join(missing)}"
+        )

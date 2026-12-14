@@ -54,11 +54,11 @@ def normalize_usage(provider: str, raw: dict | None, *, runtime=False) -> dict:
         input_tokens = (number(raw.get('input_tokens')) or 0) + read + write
         output = number(raw.get('output_tokens')); reasoning = None
     else:
-        details=raw.get('prompt_tokens_details') or {}
+        details=raw.get('prompt_tokens_details') or raw.get('input_tokens_details') or {}
         read,write=number(details.get('cached_tokens')) or 0,number(details.get('cache_write_tokens')) or 0
         input_tokens=number(raw.get('prompt_tokens',raw.get('input_tokens')))
         output=number(raw.get('completion_tokens',raw.get('output_tokens')))
-        reasoning=number((raw.get('completion_tokens_details') or {}).get('reasoning_tokens'))
+        reasoning=number((raw.get('completion_tokens_details') or raw.get('output_tokens_details') or {}).get('reasoning_tokens'))
     return {'input_tokens':input_tokens,'output_tokens':output,'cached_input_tokens':read,'cache_write_tokens':write,'reasoning_tokens':reasoning}
 
 

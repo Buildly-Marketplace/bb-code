@@ -59,19 +59,19 @@ bb-code opencode run "Fix the failing unit test and run the relevant tests"
 bb-code runs list --json
 ```
 
-The CLI stays in the foreground and prompts for each approval. Ctrl-C cancels the actual session. In the UI, **Allow once**, **Reject**, and **Cancel** control the live runtime; output and tool results refresh while it runs. A completed session means the agent stopped normally, not that its answer or code has been independently verified. A failed operation followed by a successful retry of the same operation is recorded as recovered. Unresolved tool or command errors yield `needs_review`; runtime/provider failures yield `failed`. Both remain visible with tool evidence.
+The CLI stays in the foreground and prompts for each approval. Ctrl-C cancels the actual session. In the UI, **Allow once**, **Reject**, and **Cancel/Stop** control the live runtime; **Allow all for this task** enables run-scoped automatic approvals after an explicit scope confirmation, and **Ask before actions** revokes future approvals (already authorized operations continue). The backend serializes permission replies and revocation, filters requests by session, and never persists this permission into a new run; output and tool results refresh while it runs. A completed session means the agent stopped normally, not that its answer or code has been independently verified. A failed operation followed by a successful retry of the same operation is recorded as recovered. Unresolved tool or command errors yield `needs_review`; runtime/provider failures yield `failed`. Both remain visible with tool evidence.
 
 ### Model context
 
-For Ollama, bb-code checks that the selected model advertises tool support and creates/reuses a `bb-code-agent-<model-hash>:16k` profile with `num_ctx=16384` and temperature `0.2`. This shares the selected model's weights; it does not download another model or change the original model/server settings. The named profile prevents the OpenAI-compatible endpoint's default 4K context from truncating the agent's tools and instructions. The profile remains installed for reuse. A larger context consumes more memory; choose a smaller model if it does not fit.
+For Ollama, bb-code checks that the selected model advertises tool support and creates/reuses a `bb-code-agent-<model-hash>:32k` profile with `num_ctx=32768` and temperature `0.2`. This shares the selected model's weights; it does not download another model or change the original model/server settings. The named profile prevents the OpenAI-compatible endpoint's default 4K context from truncating the agent's tools and instructions. The profile remains installed for reuse. A larger context consumes more memory; choose a smaller model if it does not fit.
 
-For other OpenAI-compatible providers, the runtime advertises a 16K context and 4K output budget. Configure the inference server's actual context separately. Existing provider API-key environment variables are used; keys and ephemeral server passwords are not saved in the run record.
+For other OpenAI-compatible providers, the runtime advertises a 32K context and 4K output budget. Configure the inference server's actual context separately. Existing provider API-key environment variables are used; keys and ephemeral server passwords are not saved in the run record.
 
 ### Isolation and review
 
 Runs require a Git repository with an initial commit, selected at its root. Each run creates a detached worktree under `.bb/agent-runs/<id>/worktree`. A temporary Git index snapshots tracked changes and nonignored untracked files without changing the user's index or branch. `.bb` is excluded. Ignored dependencies, environment files and submodule working trees are not copied; any setup commands require approval.
 
-Edits and shell commands require approval; read/search tools are allowed. Delegated agents and interactive question tools are disabled. The private runtime binds only to loopback with a random password and isolated configuration/data directories. An isolated worktree is not an OS sandbox: inspect shell commands and requests for access outside it before approving them.
+Edits and shell commands require individual or explicit task-wide approval; read/search tools are allowed. Delegated agents and interactive question tools are disabled. The private runtime binds only to loopback with a random password and isolated configuration/data directories. An isolated worktree is not an OS sandbox: inspect shell commands and requests for access outside it before approving them.
 
 After execution, the run shows changed paths, the diff, tool results, and the full `changes.patch` location. The displayed diff is capped at 200,000 characters; the saved patch is complete. Review and test in the retained worktree, then apply the reviewed patch to the original repository if desired:
 
@@ -122,3 +122,55 @@ Wheels include the browser assets and logo. Install the optional pinned runtime 
 The Docker image includes Git, Node/npm, the pinned runtime, browser assets, and an init process. It runs as UID 10001, so mounted workspaces must be writable by that user. Build with `docker build -t bb-code .` and run with `docker run --rm -p 8791:8791 -v /path/to/repo:/workspace bb-code`. Configure a model endpoint reachable from the container; `localhost` refers to the container itself.
 
 Browser regression (requires Node and Playwright): start `.venv/bin/python tests/browser/serve.py`, then run `node tests/browser/agent.cjs`. Set `PLAYWRIGHT_MODULE` or `CHROME_PATH` for an existing Playwright/Chrome installation. The fixture uses disposable repositories and a fake runtime.
+
+Chat status separates runtime health (`runtime_checked_at`) from observed output/tool changes (`activity_at`). A quiet model is not reported as making progress merely because the runtime responds. Poll failures/timeouts show an unconfirmed connection state and retry. Agent Activity no longer opens automatically.
+
+
+### Project continuity
+
+Every agent request still uses a separate isolated execution runtime, but now receives bounded project-scoped context: up to six prior terminal runs (9,000 characters total) and up to 6,000 characters from `.bb/project-context.md`, `buildly_memory/current-focus.md`, and `buildly_memory/project_overview.md`. Only records for the original project root are included. Run context persists across app restarts via `.bb/runs.json`; handoff notes can capture setup performed outside bcode. Plan/Debug/Hints also receive this project context. Their standalone advice responses are not currently persisted as agent-run history.
+
+Keep durable setup facts in `.bb/project-context.md` (local, omitted from agent snapshots) or the tracked Buildly memory files. Record the date, actual source-project path, runtime/start instructions, account roles, and references to local credential storage. Do not put passwords or API keys in notes. The note text and recent reported answers are supplied to the currently selected model provider; local Ollama remains the default. No database or credential file is opened automatically.
+
+The prompt distinguishes the original workspace from its execution snapshot: ignored databases and services may exist only in the original location. It labels old assistant responses as reports, not verified facts, and explicitly warns that a completed run does not mean changes were applied. Work in a different checkout remains a separate project; an explicit handoff note can point to it.
+
+Chat answers use Markdown and grow naturally within the main timeline. Tool/diff sections appear only when populated, and reading older content is preserved during polling.
+
+### Read-only review answers
+
+Questions and review requests use a bounded source-inspection agent followed by a
+separate answer agent. Explicit requests to review and then edit remain ordinary
+coding runs. Inspection permits read/glob/grep only, uses the isolated checkout
+and a Git source inventory, and has a six-step model budget. The answer agent has
+no tool permissions and receives excerpts of observed evidence and project context.
+Its two-step budget avoids OpenCode's final-step prefill on the first response.
+
+A missing guessed read path is retained as an inspection warning, not an unresolved
+execution failure. Permission errors and failed commands remain failures. Empty
+answers and short promises to continue are marked as needing review. These checks
+do not certify the factual accuracy of model prose. Review replies show the final
+answer; tool details remain available without appending a command transcript.
+
+### Model response limits
+
+The runtime advertises a 32K context and an 8K response budget. A response ending
+with length is incomplete, not a successful task. Buildly Code requests up to
+two continuations in the same session and workspace, with the same permissions.
+It asks the agent to inspect current state before retrying an interrupted edit
+and to make small edits rather than rewrite entire files. Duplicate polls of
+the truncated response cannot trigger additional continuations. Cancellation
+and the overall run timeout still apply.
+
+If the model exhausts both continuations, the run is marked needs_review with
+an explicit incomplete-task message. Collected changes remain available.
+Content-filter stops are not retried. Neither a larger budget nor continuation
+certifies the model's implementation or test claims.
+
+The specific OpenCode error "SSE read timed out" uses the same continuation path
+and shares its two-attempt limit with output truncation. Other provider errors
+are not automatically treated as recoverable. This avoids silently retrying
+authentication failures or bypassing content filters.
+
+An empty final answer also uses the shared two-attempt recovery budget. Repeated
+empty answers are incomplete/needs_review even if every inspection tool succeeded.
+The fallback phrase "Agent finished" is not sufficient to certify completion.

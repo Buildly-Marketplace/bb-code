@@ -9,6 +9,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.text import Text
 
+from .repo_cli import repo_app
 from .model_router import (
     ModelError,
     ModelNotFoundError,
@@ -46,6 +47,7 @@ app = typer.Typer(
     no_args_is_help=True,
 )
 settings_app = typer.Typer(help="Manage Buildly Code model and provider settings.")
+app.add_typer(repo_app,name="repo")
 app.add_typer(settings_app, name="settings")
 runs_app = typer.Typer(help="Inspect and manage Buildly Code agent runs.")
 app.add_typer(runs_app, name="runs")
@@ -707,6 +709,31 @@ def opencode_run(
     finally:
         runner.close()
 
+
+
+@app.command("staged")
+def staged(task: str, check: str = typer.Option(...), scope: str = ".", repo: Path = Path("."), ollama: str = "", model: str = "", issue: int = 0, resume: Path = None, fallback: str = "") -> None:
+    """Plan and test incremental changes in a private clone of committed HEAD."""
+    from .staged import execute
+    settings = load_settings(repo.resolve())
+    if ollama or model:
+        settings = AgentSettings(ollama_url=ollama or settings.ollama_url, model=model or settings.model)
+    try:
+        execute(repo.resolve(), scope, task, check, settings, issue=issue,resume=resume,fallback=fallback)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1)
+
+
+@app.command("publish-staged")
+def publish_staged(candidate: Path, github: str = typer.Option(...), base: str = "main", issue: int = 0, send: bool = False, comment: bool = False) -> None:
+    """Preview a staged pull request. --send pushes and creates a draft PR."""
+    from .staged import publish
+    try:
+        publish(candidate, github, base, issue, send, comment)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1)
 
 
 if __name__ == "__main__":

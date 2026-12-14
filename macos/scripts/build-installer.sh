@@ -13,6 +13,7 @@ VENV="$BUILD/macos-portable-venv"
 export UV_PYTHON_INSTALL_DIR="$BUILD/macos-python"
 uv python install --no-bin 3.12.13
 PYTHON_BIN=$(uv python find --managed-python 3.12.13)
+VERSION=$("$PYTHON_BIN" ops/release-version.py)
 GIT_VERSION=2.56.1
 GIT_SHA=f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
 GIT_SRC="$BUILD/macos-downloads/git-$GIT_VERSION"
@@ -36,7 +37,7 @@ touch "$GIT_SRC/.bb-macos13-c-build"
 fi
 npm install --prefix "$BUILD/macos-runtime" --ignore-scripts --no-audit --no-fund "opencode-ai@1.2.27"
 swift build --package-path macos -c release
-"$VENV/bin/pyinstaller" --noconfirm --clean --onedir --name buildly-code-backend --paths "$ROOT" --collect-all bb_code --hidden-import keyring.backends.macOS --hidden-import bb_code.desktop --hidden-import bb_code.model_prepare --hidden-import bb_code.process_guard --distpath "$BUILD/macos-frozen" --workpath "$BUILD/macos-pyinstaller" --specpath "$BUILD" macos/backend_entry.py > "$BUILD/macos-freeze.log" 2>&1
+"$VENV/bin/pyinstaller" --noconfirm --clean --onedir --name buildly-code-backend --paths "$ROOT" --collect-all bb_code --hidden-import keyring.backends.macOS --hidden-import bb_code.desktop --hidden-import bb_code.labs_mcp --hidden-import bb_code.model_prepare --hidden-import bb_code.process_guard --distpath "$BUILD/macos-frozen" --workpath "$BUILD/macos-pyinstaller" --specpath "$BUILD" macos/backend_entry.py > "$BUILD/macos-freeze.log" 2>&1
 # OUT is an owned build-artifact directory, never a source or installed application.
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RES/tools" "$RES/git-templates" "$RES/licenses"
@@ -67,35 +68,39 @@ iconutil -c icns "$BUILD/AppIcon.iconset" -o "$RES/AppIcon.icns"
 # Sign nested Mach-O objects first. Ad-hoc signing is the local-development default.
 "$VENV/bin/python" macos/scripts/sign-bundle.py "$APP" "$SIGN_ID"
 codesign --verify --deep --strict "$APP"
-pkgbuild --component "$APP" --install-location /Applications --identifier com.buildly.code --version 0.3.0 "$BUILD/buildly-code-component.pkg"
+pkgbuild --component "$APP" --install-location /Applications --identifier com.buildly.code --version ${VERSION} "$BUILD/buildly-code-component.pkg"
 mkdir -p "$BUILD/bcode-cli-root/usr/local/bin"
 cat > "$BUILD/bcode-cli-root/usr/local/bin/bcode" <<'LAUNCHER'
 #!/bin/sh
 exec "/Applications/Buildly Code.app/Contents/Resources/backend/buildly-code-backend" --bcode "$@"
 LAUNCHER
 chmod 755 "$BUILD/bcode-cli-root/usr/local/bin/bcode"
-pkgbuild --root "$BUILD/bcode-cli-root" --install-location / --identifier com.buildly.code.cli --version 0.3.0 "$BUILD/buildly-code-cli.pkg"
+pkgbuild --root "$BUILD/bcode-cli-root" --install-location / --identifier com.buildly.code.cli --version ${VERSION} "$BUILD/buildly-code-cli.pkg"
 cat > "$BUILD/buildly-code-distribution.xml" <<XML
 <installer-gui-script minSpecVersion="2">
-<title>Buildly Code 0.3.0</title>
+<title>Buildly Code ${VERSION}</title>
 <options customize="never" require-scripts="false" hostArchitectures="$ARCH"/>
 <allowed-os-versions><os-version min="13.0"/></allowed-os-versions>
 <domains enable_localSystem="true" enable_currentUserHome="false" enable_anywhere="false"/>
 <choices-outline><line choice="default"/><line choice="cli"/></choices-outline>
 <choice id="default" visible="false"><pkg-ref id="com.buildly.code"/></choice>
 <choice id="cli" visible="false"><pkg-ref id="com.buildly.code.cli"/></choice>
-<pkg-ref id="com.buildly.code.cli" version="0.3.0">buildly-code-cli.pkg</pkg-ref>
-<pkg-ref id="com.buildly.code" version="0.3.0">buildly-code-component.pkg</pkg-ref>
+<pkg-ref id="com.buildly.code.cli" version="${VERSION}">buildly-code-cli.pkg</pkg-ref>
+<pkg-ref id="com.buildly.code" version="${VERSION}">buildly-code-component.pkg</pkg-ref>
 </installer-gui-script>
 XML
-PKG="$OUT/buildly-code-0.3.0-$ARCH.pkg"
+PKG="$OUT/buildly-code-${VERSION}-$ARCH.pkg"
 productbuild --distribution "$BUILD/buildly-code-distribution.xml" --package-path "$BUILD" "$PKG"
 if [ -n "${MACOS_INSTALLER_SIGN_ID:-}" ]; then
     productsign --sign "$MACOS_INSTALLER_SIGN_ID" "$PKG" "$OUT/signed.pkg"
     mv "$OUT/signed.pkg" "$PKG"
 fi
 if [ -n "${MACOS_NOTARY_PROFILE:-}" ]; then
-    xcrun notarytool submit "$PKG" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
+    if [ -n "${MACOS_NOTARY_KEYCHAIN:-}" ]; then
+        xcrun notarytool submit "$PKG" --keychain-profile "$MACOS_NOTARY_PROFILE" --keychain "$MACOS_NOTARY_KEYCHAIN" --wait
+    else
+        xcrun notarytool submit "$PKG" --keychain-profile "$MACOS_NOTARY_PROFILE" --wait
+    fi
     xcrun stapler staple "$PKG"
 fi
 shasum -a 256 "$PKG" > "$PKG.sha256"

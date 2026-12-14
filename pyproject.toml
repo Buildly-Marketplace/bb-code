@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "buildly-code"
-version = "0.3.0"
+version = "0.8.0"
 description = "Buildly Marketplace local-first coding workspace, AI assistant, and cloud-native diagnostics tool."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -26,6 +26,7 @@ dev = [
 
 [project.scripts]
 bcode = "bb_code.launcher:main"
+bcode-labs-mcp = "bb_code.labs_mcp:main"
 bb-code = "bb_code.cli:app"
 build = "bb_code.web_cli:app"
 

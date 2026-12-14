@@ -1,0 +1,93 @@
+"""Optional Labs configuration and project bindings; credentials stay in Keychain."""
+from __future__ import annotations
+import hashlib
+import json
+import os
+from pathlib import Path
+import threading
+from . import providers
+from .labs_client import base_url, fetch
+
+_LOCK = threading.RLock()
+
+
+def _read():
+    try:
+        return json.loads((providers.data_directory() / 'labs.json').read_text())
+    except (OSError, ValueError):
+        return {'base_url':os.getenv('LABS_BASE_URL', 'https://labs.buildly.io'), 'projects':{}}
+
+
+def _account(base):
+    return 'labs:' + hashlib.sha256(base.encode()).hexdigest()[:24]
+
+
+def config(root: Path):
+    with _LOCK:
+        data = _read()
+        project = data.get('projects', {}).get(str(root.resolve()), {})
+        return {'base_url':data['base_url'], 'product_id':project.get('product_id',''),
+                'enabled':project.get('enabled',False), 'workspace':str(root.resolve()),
+                'credential_available':bool(providers.credential(_account(data['base_url']), 'LABS_API_TOKEN')),
+                'links':data.get('projects',{})}
+
+
+def save(root: Path, payload: dict):
+    with _LOCK:
+        data = _read()
+        base = base_url(payload.get('base_url',data['base_url']))
+        product = str(payload.get('product_id','')).strip()
+        if len(product)>200 or any(c in product for c in '\r\n\0'): raise ValueError('Invalid product ID.')
+        if not isinstance(payload.get('enabled',False), bool): raise ValueError('Enabled must be true or false.')
+        # Endpoint changes invalidate all old product bindings and opt-ins.
+        if base != data['base_url']: data['projects'] = {}
+        data['base_url'] = base
+        data.setdefault('projects',{})[str(root.resolve())] = {'product_id':product,'enabled':payload.get('enabled',False)}
+        path = providers.data_directory() / 'labs.json'
+        temporary = path.with_suffix('.tmp')
+        temporary.write_text(json.dumps(data,indent=2));temporary.chmod(0o600);temporary.replace(path)
+        return config(root)
+
+
+def key(root, payload):
+    with _LOCK:
+        base = _read()['base_url']; account = _account(base)
+        token = str(payload.get('key','')).strip()
+        if payload.get('remove'):
+            providers._SESSION_KEYS.pop(account,None)
+            import sys
+            if sys.platform == 'darwin':
+                try:
+                    if providers._keychain().get_password(providers.SERVICE,account):
+                        providers._keychain().delete_password(providers.SERVICE,account)
+                except Exception: raise ValueError('Could not remove the Labs token from Keychain.') from None
+            return config(root)
+        if not token or len(token)>4096 or any(c in token for c in '\r\n\0'): raise ValueError('Enter a valid Labs token.')
+        if payload.get('remember'):
+            import sys
+            if sys.platform != 'darwin': raise ValueError('Use session storage or LABS_API_TOKEN on this platform.')
+            try: providers._keychain().set_password(providers.SERVICE,account,token)
+            except Exception: raise ValueError('Could not store Labs token in Keychain.') from None
+        providers._SESSION_KEYS[account] = token
+        return config(root)
+
+
+def browse(root, payload):
+    with _LOCK:
+        data = _read();base = data['base_url']
+        token = providers.credential(_account(base),'LABS_API_TOKEN')
+        product = payload.get('product_id',data.get('projects',{}).get(str(root.resolve()),{}).get('product_id',''))
+    return fetch(base,token,payload.get('kind','products'),product,payload.get('limit',25),payload.get('offset',0))
+
+
+def runtime_server(root):
+    """No process or token lookup when this project's Labs MCP is disabled."""
+    with _LOCK:
+        data = _read();project = data.get('projects',{}).get(str(root.resolve()),{})
+        if not project.get('enabled'): return {}
+        token = providers.credential(_account(data['base_url']),'LABS_API_TOKEN')
+        if not token: raise ValueError('Add a Labs token, or disable Labs MCP for this project.')
+        from .subprocess_entry import worker_command
+        return {'buildly_labs':{'type':'local','enabled':True,'timeout':25000,
+            'command':worker_command('bb_code.labs_mcp'),
+            'environment':{'LABS_BASE_URL':data['base_url'],'LABS_API_TOKEN':token,'BUILDLY_PRODUCT_UUID':project.get('product_id','')}}}
