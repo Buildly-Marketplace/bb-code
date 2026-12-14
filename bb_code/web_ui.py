@@ -28,13 +28,15 @@ from urllib.parse import parse_qs, urlparse
 from .diagnostics import SelfDiagnosticEngine
 from .subprocess_entry import project_python
 from . import workspace as ide_workspace
-from . import providers, usage, project_library, mcp_connections
+from . import providers, usage, project_library, mcp_connections, labs
 from .model_router import ModelError, OllamaClient, OpenAICompatibleClient, AnthropicClient
 from .repo_context import scan_repository
 from .settings import AgentSettings, load_settings, resolve_settings, save_settings, SETTINGS_FILE
 from .utils import BB_DIR, ensure_bb_dirs, read_text_safely, relative
 from .buildly_mcp import buildly_mcp_status, list_available_tools
 from .opencode_runner import get_runner, close_runner
+from .project_memory import project_context
+from .run_panel import get_run_panel
 
 
 
@@ -1154,6 +1156,8 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
     settings = resolve_settings(settings_root or root)
     prompt = build_agent_prompt(root, str(payload.get("message", "")), mode,
         [str(item) for item in payload.get("openFiles", []) if isinstance(item, str)])
+    continuity, _ = project_context(root, get_run_panel((settings_root or root) / ".bb/runs.json").list_runs())
+    prompt += "\n" + continuity
     try:
         token = usage.CONTEXT.set({'workspace':str(root),'source':mode})
         try:
@@ -1845,6 +1849,8 @@ def _collect_keyword_hits(paths: list[Path], keywords: set[str]) -> list[dict[st
 
 
 def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
+    from .staged_ui import StagedPanel
+    staged_panel = StagedPanel()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format: str, *args: Any) -> None:
             return
@@ -1866,6 +1872,8 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_static_file(str(asset.relative_to(STATIC_DIR)), mimetypes.guess_type(asset)[0] or "application/octet-stream")
                 elif parsed.path == "/api/project-library":
                     self._send_json(project_library.read())
+                elif parsed.path == "/api/labs/config":
+                    self._send_json(labs.config(root))
                 elif parsed.path == "/api/mcp/connections":
                     self._send_json(mcp_connections.catalog(root))
                 elif parsed.path == "/api/providers":
@@ -1965,6 +1973,8 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(test_model_settings(session.settings_root, payload))
                 elif parsed.path == "/api/settings/models":
                     self._send_json(list_model_settings(session.settings_root, payload))
+                elif parsed.path == "/api/staged":
+                    self._send_json(staged_panel.handle(root, payload, resolve_settings(session.settings_root)))
                 elif parsed.path == "/api/chat":
                     self._send_json(chat_with_model(root, payload, session.settings_root))
                 elif parsed.path == "/api/providers/key":
@@ -1982,6 +1992,12 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                         if runner.active:
                             raise ValueError("Finish or cancel the active agent run before reorganizing folders.")
                         self._send_json(project_library.organize(root, payload))
+                elif parsed.path == "/api/labs/config":
+                    self._send_json(labs.save(root, payload))
+                elif parsed.path == "/api/labs/key":
+                    self._send_json(labs.key(root, payload))
+                elif parsed.path == "/api/labs/browse":
+                    self._send_json(labs.browse(root, payload))
                 elif parsed.path == "/api/mcp/save":
                     self._send_json(mcp_connections.save(root, payload))
                 elif parsed.path == "/api/mcp/bind":
@@ -2488,6 +2504,11 @@ APP_HTML = r"""<!doctype html>
             <aside class="chat">
                 <div class="chat-head"><strong>Agent Chat</strong><span id="approvalBadge" class="muted">Approval required</span></div>
         <div class="modebar"><button class="active" data-mode="agent">Agent</button><button data-mode="plan">Plan</button><button data-mode="debug">Debug</button><button data-mode="hints">Hints</button></div>
+        <details id="stepPanel" style="padding:6px 12px;max-height:36vh;overflow:auto"><summary id="stepHeadline">Staged task · Python</summary>
+        <p>Uses committed HEAD and the project virtual environment. Enter a task in chat, then start here.</p>
+        <button id="stepStart">Start staged</button> <button id="stepPause">Pause</button> <button id="stepResume">Resume</button>
+        <pre id="stepLog" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre></details>
+        <div id="agentLiveStatus" class="agent-live-status" hidden></div>
         <div id="messages" class="messages"><div class="msg assistant">Agent runs work in an isolated checkout. Approve actions here, then review the results. Plan, Debug and Hints provide advice without executing tools.</div></div>
         <div class="composer"><textarea id="prompt" placeholder="Ask about this workspace..."></textarea><button disabled id="send" class="send">Send</button></div>
       </aside>
@@ -2511,6 +2532,24 @@ APP_HTML = r"""<!doctype html>
       if (!res.ok) { const error = await res.json().catch(() => ({})); throw new Error(error.error || `${res.status} ${res.statusText}`); }
       return res.json();
     }
+
+    let stepTimer;
+    async function stagedAction(action) {
+      const trusted = ["start","resume"].includes(action);
+      if(trusted && !confirm("Run generated Python, migrations and tests with your local permissions in a separate clone? Only allow trusted projects.")) return;
+      clearTimeout(stepTimer);
+      try {
+        const result = await api("/api/staged", {method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,trusted,task:$("prompt").value})});
+        $("stepHeadline").textContent = result.status ? "Staged · "+result.status+" · "+result.elapsed+"s · "+(result.step||result.model) : "Staged task · Python";
+        $("stepLog").textContent = [result.task,...(result.events||[]),result.candidate].filter(Boolean).join(String.fromCharCode(10));
+        $("stepStart").disabled=!!result.active;
+        $("stepPause").disabled=!result.active;
+        $("stepResume").disabled=!!result.active||!result.candidate||result.status==="review";
+        if(result.active) stepTimer=setTimeout(()=>stagedAction("status"),2000);
+      } catch(error) { $("stepLog").textContent=error.message; }
+    }
+    for(const action of ["Start","Pause","Resume"]) $("step"+action).onclick=()=>stagedAction(action.toLowerCase());
+    $("stepPanel").ontoggle=()=>stagedAction("status");
 
     function renderTree(nodes, depth = 0) {
       return nodes.map(node => {
@@ -3166,6 +3205,47 @@ APP_HTML = r"""<!doctype html>
     const pendingAgentActions = new Set();
     let agentPollTimer;
     let agentRefreshBusy = false;
+    let agentLastSync = 0;
+    let agentSyncError = false;
+
+    function renderAgentLiveStatus() {
+      const host = $("agentLiveStatus");
+      const run = state.agentRuns.find(r => r.details?.repository === state.root && !agentTerminal.has(r.status));
+      host.hidden = !run;
+      if (!run) return;
+      const d = run.details || {};
+      const waiting = (d.permissions || []).length > 0 && d.approval_mode !== "run";
+      const stale = agentSyncError || Date.now() - agentLastSync > 10000;
+      const seconds = Math.max(0, Math.floor((Date.now() - Date.parse(run.started_at)) / 1000));
+      const elapsed = Number.isFinite(seconds) ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : "";
+      const quiet = d.activity_at ? Math.max(0, Math.floor(Date.now()/1000 - d.activity_at)) : 0;
+      const heartbeat = d.runtime_checked_at ? Math.max(0, Math.floor(Date.now()/1000 - d.runtime_checked_at)) : null;
+      const title = stale ? "Connection interrupted · reconnecting" : waiting ? "Your approval is needed" : run.progress_message;
+      const detail = stale ? "The last known run is still shown. Execution status is unconfirmed." :
+        heartbeat !== null && heartbeat > 15 ? `Runtime has not responded for ${heartbeat}s.` :
+        quiet > 20 ? `No new model or tool output for ${quiet}s. ${heartbeat !== null ? 'Runtime checked '+heartbeat+'s ago.' : ''}` :
+        heartbeat !== null ? `Runtime checked ${heartbeat}s ago` : "Starting up · waiting for runtime";
+      const stopping = run.status === "cancelling";
+      host.className = 'agent-live-status ' + (waiting || stale ? 'attention' : 'working');
+      const structure = JSON.stringify([run.id, waiting, stopping, d.approval_mode]);
+      if (host._structure !== structure) {
+      host._structure = structure;
+      host.innerHTML = `<div role="status"><span class="agent-pulse" aria-hidden="true"></span><strong data-live-title></strong></div>
+        <small data-live-model></small><small data-live-detail></small>
+        <div class="agent-live-actions"><button data-show-activity>Activity & changes</button>
+        ${waiting ? '<button data-show-approval>Review approval ↓</button>' : ''}
+        ${!stopping ? `<button data-run="${escapeHtml(run.id)}" data-agent-action="${d.approval_mode === 'run' ? 'ask' : 'run'}">${d.approval_mode === 'run' ? 'Ask before actions' : 'Allow all for this task'}</button>` : ''}
+        <button data-run="${escapeHtml(run.id)}" data-agent-action="cancel" ${stopping ? 'disabled' : ''}>${stopping ? 'Stopping…' : 'Stop'}</button></div>
+        ${d.approval_mode === 'run' ? '<small>All actions approved for this task only.</small>' : ''}`;
+      }
+      host.querySelector('[data-live-title]').textContent = title;
+      host.querySelector('[data-live-model]').textContent = `${d.model || ''} · ${elapsed}`;
+      host.querySelector('[data-live-detail]').textContent = detail;
+      host.querySelectorAll('[data-agent-action]').forEach(button => {
+        button.disabled = stopping || pendingAgentActions.has(run.id + ':cancel');
+      });
+    }
+    setInterval(renderAgentLiveStatus, 1000);
 
     function agentCard(run) {
       const d = run.details || {};
@@ -3177,21 +3257,21 @@ APP_HTML = r"""<!doctype html>
         <button data-run="${escapeHtml(run.id)}" data-request="${escapeHtml(p.id)}" data-agent-action="once">Allow once</button>
         <button data-run="${escapeHtml(run.id)}" data-request="${escapeHtml(p.id)}" data-agent-action="reject">Reject</button></div>`).join("");
       const label = run.status === "needs_review" ? "Needs review" : run.status;
-      return `<strong>${escapeHtml(run.label)}</strong> — <span class="agent-status">${escapeHtml(label)}</span>
-        <p>${escapeHtml(run.progress_message)} ${live ? `<button data-run="${escapeHtml(run.id)}" data-agent-action="cancel" ${stopping ? "disabled" : ""}>${stopping ? "Cancelling…" : "Cancel"}</button>` : ""}</p>
+      return `<div class="agent-question">${escapeHtml(d.task || run.label)}</div><span class="agent-status">${escapeHtml(label)}</span>
+        <p>${live ? escapeHtml(run.progress_message) : ""} ${live ? `<button data-run="${escapeHtml(run.id)}" data-agent-action="cancel" ${stopping ? "disabled" : ""}>${stopping ? "Cancelling…" : "Cancel"}</button>` : ""}</p>
         ${permissions}
-        <pre class="agent-output">${escapeHtml(live ? d.output || "" : run.summary || "")}</pre>
-        ${!live ? `<p class="muted">${escapeHtml(d.verification || "Review retained changes before applying them.")}</p>` : ""}
+        <div class="agent-output">${renderMarkdown(live ? d.output || "" : run.summary || "")}</div>
+        ${!live && ((run.files_changed || []).length || run.status !== "completed") ? `<p class="muted">${escapeHtml(d.verification || ((run.files_changed || []).length ? "Review retained changes before applying them." : "No file changes were collected."))}</p>` : ""}
         ${d.recovered_tool_errors ? `<p>Recovered operations: ${d.recovered_tool_errors}</p>` : ""}
-        <details data-section="tools"><summary>Tool results</summary><pre>${escapeHtml(JSON.stringify(d.tools || [], null, 2))}</pre></details>
-        <details data-section="diff"><summary>Review changes (${(run.files_changed || []).length} files)</summary>
+        ${(d.tools || []).length ? `<details data-section="tools"><summary>Tool results</summary><pre>${escapeHtml(JSON.stringify(d.tools, null, 2))}</pre></details>` : ""}
+        ${(run.files_changed || []).length ? `<details data-section="diff"><summary>Review changes (${(run.files_changed || []).length} files)</summary>
           <p>Worktree: ${escapeHtml(d.worktree || "Preparing…")}</p>
           <p>Patch: ${escapeHtml(d.patch_path || "Available when execution stops")}</p>
-          <pre>${escapeHtml(d.diff || "")}</pre></details>`;
+          <pre>${escapeHtml(d.diff || "")}</pre></details>` : ""}`;
     }
 
     function updateRunCard(node, run) {
-      const snapshot = JSON.stringify(run);
+      const snapshot = JSON.stringify({...run, details:{...run.details, runtime_checked_at:undefined, activity_at:undefined}});
       if (node._runSnapshot === snapshot) return;
       const open = new Set([...node.querySelectorAll("details[open]")].map(d => d.dataset.section));
       node.innerHTML = agentCard(run);
@@ -3200,6 +3280,8 @@ APP_HTML = r"""<!doctype html>
     }
 
     function renderAgentRuns() {
+      const messages = $("messages");
+      const followOutput = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
       const runs = state.agentRuns.filter(r => r.details?.repository === state.root);
       const ids = new Set(runs.map(r => r.id));
       $("messages").querySelectorAll("[data-chat-run]").forEach(n => { if (!ids.has(n.dataset.chatRun)) n.remove(); });
@@ -3222,6 +3304,8 @@ APP_HTML = r"""<!doctype html>
         if (pendingAgentActions.has(button.dataset.run + ":" + (button.dataset.request || "cancel"))) button.disabled = true;
       });
       updateAgentComposer();
+      renderAgentLiveStatus();
+      if (followOutput) messages.scrollTop = messages.scrollHeight;
     }
 
     function updateAgentComposer() {
@@ -3230,7 +3314,7 @@ APP_HTML = r"""<!doctype html>
       $("send").disabled = !state.root || state.sending || (agent && busy);
       $("send").textContent = agent ? (busy ? "Agent running" : "Start agent") : "Send";
       $("prompt").placeholder = agent ? "Describe a task for this repository…" : "Ask for advice about this workspace…";
-      $("approvalBadge").textContent = agent ? "Approval required" : "Advice only";
+      $("approvalBadge").textContent = agent ? (state.agentRuns.some(r => r.details?.repository === state.root && !agentTerminal.has(r.status) && r.details?.approval_mode === "run") ? "Task approved" : "Ask before actions") : "Advice only";
     }
 
     async function refreshAgentRuns() {
@@ -3238,13 +3322,17 @@ APP_HTML = r"""<!doctype html>
       if (agentRefreshBusy) return;
       agentRefreshBusy = true;
       const root = state.root;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
       try {
-        const data = await api("/run-panel/runs");
+        const data = await api("/run-panel/runs", {signal:controller.signal});
         if (root !== state.root) return;
+        agentLastSync = Date.now(); agentSyncError = false;
         state.agentRuns = (data.runs || []).filter(r => r.provider === "opencode");
         renderAgentRuns();
-      } catch (error) { setStatus(`Run updates unavailable: ${error}`); }
+      } catch (error) { agentSyncError = true; renderAgentLiveStatus(); setStatus(`Run updates unavailable: ${error}`); }
       finally {
+        clearTimeout(timeout);
         agentRefreshBusy = false;
         // Continue polling after terminal states to observe runs started in another client.
         agentPollTimer = setTimeout(refreshAgentRuns, state.agentRuns.some(r => !agentTerminal.has(r.status)) ? 1000 : 5000);
@@ -3254,6 +3342,7 @@ APP_HTML = r"""<!doctype html>
     async function agentAction(button) {
       const id = button.dataset.run;
       const action = button.dataset.agentAction;
+      if (action === "run" && !confirm("Allow all actions for this task? This includes edits, shell commands, external paths, and enabled MCP tools. Commands and tools can affect your machine or external services. Approval ends with this task; choose Ask before actions to revoke future approvals.")) return;
       const key = id + ":" + (button.dataset.request || "cancel");
       if (pendingAgentActions.has(key)) return;
       pendingAgentActions.add(key);
@@ -3274,6 +3363,8 @@ APP_HTML = r"""<!doctype html>
     }
 
     document.addEventListener("click", event => {
+      if (event.target.closest('[data-show-activity]')) loadPanel('activity');
+      if (event.target.closest('[data-show-approval]')) $("messages").querySelector('.agent-permission')?.scrollIntoView({block:'center',behavior:'smooth'});
       const button = event.target.closest("button[data-agent-action]");
       if (button) agentAction(button);
     });
@@ -3643,6 +3734,7 @@ APP_HTML = r"""<!doctype html>
   <script src="/static/providers.js"></script>
   <script src="/static/projects.js"></script>
   <script src="/static/mcp.js"></script>
+  <script src="/static/labs.js"></script>
 </body>
 </html>
 """

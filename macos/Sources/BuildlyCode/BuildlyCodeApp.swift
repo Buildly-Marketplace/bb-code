@@ -175,6 +175,31 @@ final class DesktopModel: ObservableObject {
         launching = false
     }
 
+    func updateBlockReason(session: URLSession = .shared) async -> String? {
+        if launching { return "Wait for the workspace to finish opening before installing." }
+        if let connection {
+            var request = URLRequest(url: connection.url.appendingPathComponent("run-panel/runs"))
+            request.setValue("bb_desktop=\(connection.token)", forHTTPHeaderField: "Cookie")
+            request.timeoutInterval = 5
+            do {
+                let (data, response) = try await session.data(for: request)
+                guard (response as? HTTPURLResponse)?.statusCode == 200,
+                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+                      let runs = json["runs"] as? [[String: Any]] else { return "Cannot verify agent activity. Retry after the backend reconnects." }
+                if runs.contains(where: { $0["provider"] as? String == "opencode" && !["completed", "needs_review", "failed", "cancelled"].contains($0["status"] as? String ?? "") }) {
+                    return "Finish or cancel the active agent task before installing."
+                }
+            } catch { return "Cannot verify agent activity. Retry after the backend reconnects." }
+        } else if process?.isRunning == true { return "Wait for the backend to reconnect before installing." }
+        if let web = webView {
+            do {
+                guard let dirty = try await web.evaluateJavaScript("Boolean(window.bbIDE?.hasUnsaved())") as? Bool else { return "Cannot verify unsaved edits. Save your files and retry." }
+                if dirty { return "Save your unsaved file edits before installing." }
+            } catch { return "Cannot verify unsaved edits. Save your files and retry." }
+        }
+        return nil
+    }
+
     func enableNotifications() {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
@@ -353,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct BuildlyCodeApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var model = DesktopModel.shared
+    @StateObject private var updater = UpdateModel.shared
     init() {
         if UserDefaults.standard.object(forKey: "brandingMigrationComplete") == nil {
             if let previous = UserDefaults.standard.persistentDomain(forName: "com.buildly.bb-code") {
@@ -388,6 +414,9 @@ struct BuildlyCodeApp: App {
                     Circle().fill(model.connection == nil ? .gray : .green).frame(width: 7, height: 7)
                     Text(model.message).font(.caption).lineLimit(2).textSelection(.enabled)
                     Spacer()
+                    if updater.available != nil {
+                        Button(updater.downloaded == nil ? "Update available…" : "Update ready…") { updater.showSheet = true }.font(.caption)
+                    }
                     if model.activeRun { Text("Agent running").font(.caption).foregroundStyle(.orange) }
                 }.padding(8).background(.bar)
             }
@@ -398,13 +427,18 @@ struct BuildlyCodeApp: App {
                 Button { model.webView?.evaluateJavaScript("document.querySelector('[data-view=settings]').click()") } label: { Label("Model Settings", systemImage: "slider.horizontal.3") }.disabled(model.connection == nil)
                 Button { model.enableNotifications() } label: { Label("Enable Notifications", systemImage: "bell") }
             }
+            .sheet(isPresented: $updater.showSheet) { ReleaseUpdateView(updater: updater, desktop: model) }
             .onAppear {
+                updater.start()
                 let args = CommandLine.arguments
                 if model.workspace == nil, let i = args.firstIndex(of: "--workspace"), args.count > i + 1 { model.open(URL(fileURLWithPath: args[i + 1])) }
             }
         }
         .commands {
             CommandGroup(replacing: .newItem) { Button("Open Repository…") { model.chooseRepository() }.keyboardShortcut("o") }
+            CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { updater.showSheet = true; Task { await updater.check() } }
+            }
             CommandGroup(after: .help) {
                 Button("Local Network Access…") {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork")!)

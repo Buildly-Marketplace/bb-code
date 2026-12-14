@@ -4,7 +4,7 @@ SwiftUI manages the window, repository picker, recent repositories, notification
 
 ## Install and connect
 
-Open `dist/macos/buildly-code-0.3.0-arm64.pkg` and install into `/Applications`. Launch **Buildly Code**, choose a Git repository with an initial commit, and open **Model Settings**. For Alderaan, select Ollama, enter `http://alderaan.home:11434`, and choose `qwen3.5:9b`. Save settings and test the connection. Model settings are per workspace.
+Open `dist/macos/buildly-code-0.5.0-arm64.pkg` and install into `/Applications`. Launch **Buildly Code**, choose a Git repository with an initial commit, and open **Model Settings**. For Alderaan, select Ollama, enter `http://alderaan.home:11434`, and choose `qwen3.5:9b`. Save settings and test the connection. Model settings are per workspace.
 
 On macOS versions with local-network privacy, allow **Buildly Code** access when prompted. If model discovery fails, use **Help → Local Network Access…** and enable the app in System Settings. Permissions granted to Terminal do not automatically grant access to the Finder-launched app. The app does not change privacy settings for you.
 
@@ -49,7 +49,7 @@ The shell owns the backend's stdin pipe. Quit or owner death closes that pipe, s
 
 ```sh
 .venv/bin/python -m pytest -q
-pkgutil --expand-full dist/macos/buildly-code-0.3.0-arm64.pkg /tmp/bb-code-expanded
+pkgutil --expand-full dist/macos/buildly-code-0.5.0-arm64.pkg /tmp/bb-code-expanded
 python3 macos/scripts/smoke-test.py \
   "/tmp/bb-code-expanded/buildly-code-component.pkg/Payload/Buildly Code.app" \
   --ollama http://alderaan.home:11434
@@ -64,3 +64,7 @@ For a real native WebKit check, launch the app with `--workspace /path/to/dispos
 Sources: [PyInstaller macOS packaging](https://pyinstaller.org/en/stable/feature-notes.html), [Apple local-network privacy](https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy).
 
 The installer also installs `/usr/local/bin/bcode`. `bcode /path/to/project` sends an open-folder event to the native app, including when it is already running. `--web` serves a browser workspace; `--cli` opens a terminal command loop. Commands after `--` run directly in the selected project. The Dock icon uses the approved Buster artwork with the bcode wordmark.
+
+## Release updates
+
+The native app's **Check for Updates…** menu checks `Buildly-Marketplace/bb-code` releases. Checks and downloads default to automatic, with six-hour checks while the app is open. Verified packages are cached; installation is user-confirmed and blocked by active runs or unsaved edits. See [release-updates.md](../devdocs/guides/release-updates.md) for release asset naming, signing secrets, workflow setup, and tests.

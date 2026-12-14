@@ -60,19 +60,33 @@ class Handler(BaseHTTPRequestHandler):
         if self.path=="/global/health":return self.send(200,{"healthy":True,"version":"1.2.27"})
         if self.path=="/session":return self.send(200,{"id":"ses_test"})
         if self.path.endswith("/prompt_async"):
-            state["sent"]=True;state["task"]=body["parts"][0]["text"];return self.send(204)
+            state["prompts"]=state.get("prompts",0)+1;state["stale"]=state["prompts"]>1;state["length_mode"]=state.get("length_mode") or ("always" if body["parts"][0]["text"]=="Implement length-always" else "once" if body["parts"][0]["text"]=="Implement length-once" else body["parts"][0]["text"].removeprefix("Implement ") if body["parts"][0]["text"].startswith(("Implement stream-","Implement empty-")) else None);state["sent"]=True;state["task"]=body["parts"][0]["text"];state["agent"]=body.get("agent");state["percentage"]=state.get("percentage") or state["task"].startswith("Review fixture reuse percentage");state["answers"]=state.get("answers",0)+(state["agent"]=="bb-answer");state["review"]=state["task"].startswith("Review fixture") or state["agent"]=="bb-answer";return self.send(204)
         if self.path=="/permission":
-            p=[{"id":"per_edit","sessionID":"ses_test","permission":"edit","patterns":["calculator.py"],"metadata":{"diff":"<script>bad()</script>"}}] if state["sent"] and not state["approved"] and state["task"]!="fail" else []
+            p=[{"id":"per_edit","sessionID":"ses_test","permission":"edit","patterns":["calculator.py"],"metadata":{"diff":"<script>bad()</script>"}}] if state["sent"] and not state["approved"] and state["task"]!="fail" and not state.get("review") else []
             return self.send(200,p)
         if self.path=="/permission/per_edit/reply":
             state["approved"]=True
             if body["reply"]=="once":Path("calculator.py").write_text("def add(a, b):\\n    return a + b\\n")
             return self.send(204)
-        if self.path=="/session/status":return self.send(200,{"ses_test":{"type":"idle" if state["approved"] or state["task"]=="fail" else "busy"}})
+        if self.path=="/session/status":return self.send(200,{"ses_test":{"type":"idle" if state["approved"] or state["task"]=="fail" or state.get("review") else "busy"}})
         if self.path.endswith("/message"):
             info={"role":"assistant","time":{}}
             if state["task"]=="fail":info.update(error={"message":"model failed"},time={"completed":1})
-            if state["approved"]:info.update(finish="stop",time={"completed":1})
+            if state.get("review"):
+                info.update(finish="stop",time={"completed":1})
+                text="The modern runtime is a rewrite; retained legacy code is reference only." if state["agent"]=="bb-answer" else "Let me continue exploring the repository:"
+                if state.get("percentage") and state["agent"]=="bb-answer" and state["answers"]==1:text="No measured code reuse. Approximately 5% is reused. Exact percentage requires comparison."
+                parts=[{"type":"text","text":text}]
+                if state["agent"]!="bb-answer":parts.append({"type":"tool","callID":"missing-path","tool":"read","state":{"status":"error","input":{"filePath":"modern/settings.py"},"error":"Error: File not found: modern/settings.py"}})
+                return self.send(200,[{"info":info,"parts":parts}])
+            if state.get("length_mode") and state.get("stale"):
+                state["stale"]=False
+                return self.send(200,[{"info":{"id":"msg_"+str(state["prompts"]-1),"role":"assistant","finish":"length","time":{"completed":1}},"parts":[]}])
+            if state["approved"]:info.update(id="msg_"+str(state.get("prompts",1)),finish="length" if state.get("length_mode") and (state["length_mode"] in ("always","stream-always","empty-always") or state.get("prompts")==1) else "stop",time={"completed":1})
+            if str(state.get("length_mode","")).startswith("stream-") and info.get("finish")=="length":info["error"]={"name":"UnknownError","data":{"message":"Error: SSE read timed out"}}
+            if str(state.get("length_mode","")).startswith("empty-") and info.get("finish")=="length":
+                info["finish"]="stop"
+                return self.send(200,[{"info":info,"parts":[]}])
             return self.send(200,[{"info":info,"parts":[{"type":"text","text":"Fixed addition" if state["approved"] else "Inspecting"}]}])
         if self.path.endswith("/abort"):state["aborted"]=True;return self.send(204)
         return self.send(404,{})
@@ -245,7 +259,7 @@ def test_prepare_model_creates_profile_without_changing_source(monkeypatch):
     original = runtime_config(settings)
     config = prepare_model(settings, original)
     assert calls[1][1]["json"]["from"] == "qwen3.5:9b"
-    assert calls[1][1]["json"]["parameters"]["num_ctx"] == 16384
+    assert calls[1][1]["json"]["parameters"]["num_ctx"] == 32768
     assert config["model"].startswith("bb-code/bb-code-agent-")
     assert original["model"] == "bb-code/qwen3.5:9b"
 
@@ -338,3 +352,150 @@ def test_chat_and_runs_share_execution_and_cancellation(repo, fake_binary):
         assert (repo / "calculator.py").read_text().endswith("return a - b\n")
     finally:
         close_runner(repo)
+
+
+def test_task_approval_is_explicit_and_does_not_carry_to_next_run(runner, repo):
+    run = runner.start(repo, "fix", AgentSettings())
+    waiting = wait_for(runner, run['id'], lambda r: bool(r['details'].get('permissions')))
+    assert waiting['details']['approval_mode'] == 'ask'
+    assert waiting['details']['runtime_checked_at'] >= waiting['details']['activity_at']
+    runner.reply(run['id'], '', 'run')
+    result = wait_for(runner, run['id'], lambda r: r['status'] == 'completed')
+    assert result['details']['approval_mode'] == 'run'
+    assert result['files_changed'] == ['calculator.py']
+    wait_for(runner, run['id'], lambda r: run['id'] not in runner.active)
+    second = runner.start(repo, 'another task', AgentSettings())
+    waiting = wait_for(runner, second['id'], lambda r: bool(r['details'].get('permissions')))
+    assert waiting['details']['approval_mode'] == 'ask'
+    runner.cancel(second['id'])
+
+
+def test_task_approval_revocation_and_session_filtering(runner, monkeypatch):
+    run = runner.store.start_run('test approval', 'opencode', {})
+    control = {'api_lock': threading.Lock(), 'stop': threading.Event(), 'session': 'ours'}
+    runner.active[run['id']] = control
+    calls = []
+    def request(control, method, path, **kwargs):
+        calls.append((method, path, kwargs))
+        if method == 'GET':
+            return [{'id':'p1','sessionID':'ours'}, {'id':'p2','sessionID':'other'}]
+    monkeypatch.setattr(runner, '_request', request)
+    try:
+        runner.reply(run['id'], '', 'run')
+        assert runner._poll_permissions(run['id'], control) == []
+        assert [path for method, path, _ in calls if method == 'POST'] == ['/permission/p1/reply']
+        calls.clear()
+        runner.reply(run['id'], '', 'ask')
+        assert runner._poll_permissions(run['id'], control) == [{'id':'p1','sessionID':'ours'}]
+        assert not any(method == 'POST' for method, _, _ in calls)
+        control['stop'].set()
+        with pytest.raises(ValueError):
+            runner.reply(run['id'], '', 'run')
+    finally:
+        runner.active.pop(run['id'])
+
+
+def test_snapshot_tracked_files_under_newly_ignored_directory(repo, tmp_path):
+    folder = repo / "gladmap/templates/leaflet test/src"
+    folder.mkdir(parents=True)
+    tracked = folder / "tracked.js"
+    tracked.write_text("original\n")
+    removed = folder / "removed.js"
+    removed.write_text("remove me\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "tracked source")
+    with (repo / ".gitignore").open("a") as ignore:
+        ignore.write("src/\n")
+    tracked.write_text("local edit\n")
+    removed.unlink()
+    (folder / "private.js").write_text("must stay ignored\n")
+    before = git(repo, "diff", "--cached")
+    tree = tmp_path / "ignored-source/worktree"
+    baseline = snapshot(repo, tree)
+    relative = folder.relative_to(repo)
+    assert (tree / relative / "tracked.js").read_text() == "local edit\n"
+    assert not (tree / relative / "removed.js").exists()
+    assert not (tree / relative / "private.js").exists()
+    assert git(repo, "diff", "--cached") == before
+    (tree / relative / "tracked.js").write_text("agent edit\n")
+    (tree / relative / "secret.js").write_text("ignored\n")
+    files, patch = collect_diff(tree, baseline)
+    assert files == [str(relative / "tracked.js")]
+    assert "+agent edit" in patch
+    assert tracked.read_text() == "local edit\n"
+
+
+def test_snapshot_failure_explains_agent_did_not_start(runner, repo, monkeypatch):
+    def fail_snapshot(*args):
+        raise ValueError("Fixture snapshot failure")
+    monkeypatch.setattr("bb_code.opencode_runner.snapshot", fail_snapshot)
+    started = runner.start(repo, "review", AgentSettings())
+    result = wait_for(runner, started["id"], lambda r: r["status"] == "failed")
+    assert "agent did not start" in result["summary"]
+    assert "Fixture snapshot failure" in result["summary"]
+    assert result["files_changed"] == []
+    assert "No agent changes were made" in result["details"]["verification"]
+
+
+def test_compaction_messages_are_not_task_answers():
+    from bb_code.opencode_runner import task_assistants
+    task = {"info": {"role": "assistant", "finish": "stop"}, "parts": [{"type": "text", "text": "Actual answer"}]}
+    summary = {"info": {"role": "assistant", "summary": True, "mode": "compaction", "finish": "stop"}, "parts": [{"type": "text", "text": "Internal handoff"}]}
+    assert task_assistants([{"info": {"role": "user"}}, task, summary]) == [task]
+    assert task_assistants([summary]) == []
+
+
+def test_followup_prompt_includes_prior_run_and_project_handoff(runner, repo):
+    (repo / ".bb/project-context.md").write_text("Verified: demo-admin is the workspace owner.")
+    previous = runner.store.start_run("Setup", "opencode", {"repository": str(repo), "task": "Set up a demo"})
+    runner.store.update_run(previous["id"], status="completed", summary="The demo workspace is ready.")
+    run = runner.start(repo, "Did you set up an admin account?", AgentSettings())
+    waiting = wait_for(runner, run["id"], lambda r: bool(r["details"].get("permissions")))
+    events = [json.loads(line) for line in (Path(waiting["details"]["worktree"]).parent / "protocol.jsonl").read_text().splitlines()]
+    prompt = next(event[2] for event in events if event[1].endswith("/prompt_async"))
+    assert prompt["parts"][0]["text"] == "Did you set up an admin account?"
+    context = prompt["parts"][1]["text"]
+    assert "demo-admin is the workspace owner" in context
+    assert "The demo workspace is ready" in context
+    assert waiting["details"]["context_sources"] == [".bb/project-context.md", "run:" + previous["id"]]
+    runner.cancel(run["id"])
+
+
+def test_review_writes_final_answer_after_inspection_miss(runner, repo):
+    run = runner.start(repo, "Review fixture reuse", AgentSettings())
+    result = wait_for(runner, run["id"], lambda r: r["status"] in {"completed", "failed", "needs_review"})
+    assert result["status"] == "completed", result["summary"]
+    assert "modern runtime is a rewrite" in result["summary"]
+    assert "Let me continue" not in result["summary"]
+    assert result["details"]["phase"] == "answer"
+    assert len(result["details"]["inspection_warnings"]) == 1
+    events = [json.loads(line) for line in (Path(result["details"]["worktree"]).parent / "protocol.jsonl").read_text().splitlines()]
+    prompts = [e[2] for e in events if e[1].endswith("/prompt_async")]
+    assert [p["agent"] for p in prompts] == ["bb-code", "bb-answer"]
+    assert "File not found" in prompts[1]["parts"][0]["text"]
+
+
+
+def test_review_corrects_unmeasured_reuse_percentage(runner, repo):
+    run = runner.start(repo, "Review fixture reuse percentage", AgentSettings())
+    result = wait_for(runner, run["id"], lambda r: r["status"] in {"completed", "failed", "needs_review"})
+    assert result["status"] == "completed", result["summary"]
+    assert result["details"]["answer_corrected"]
+    assert "5%" not in result["summary"]
+    assert "modern runtime is a rewrite" in result["summary"]
+
+
+
+@pytest.mark.parametrize("mode,expected,count", [("once", "completed", 1), ("always", "needs_review", 2), ("stream-once", "completed", 1), ("stream-always", "needs_review", 2), ("empty-once", "completed", 1), ("empty-always", "needs_review", 2)])
+def test_output_limit_continuation_is_bounded_and_preserves_changes(runner, repo, mode, expected, count):
+    run = runner.start(repo, "Implement " + (mode if mode.startswith(("stream-","empty-")) else "length-" + mode), AgentSettings())
+    wait_for(runner, run["id"], lambda r: r["details"].get("permissions"))
+    runner.reply(run["id"], "per_edit", "once")
+    result = wait_for(runner, run["id"], lambda r: r["status"] in {"completed", "failed", "needs_review", "cancelled"})
+    assert result["status"] == expected, result["summary"]
+    assert result["details"]["empty_continuations" if mode.startswith("empty-") else "stream_continuations" if mode.startswith("stream-") else "length_continuations"] == count
+    assert result["files_changed"] == ["calculator.py"]
+    assert (repo / "calculator.py").read_text() == "def add(a, b):\n    return a - b\n"
+    events = [json.loads(line) for line in (Path(result["details"]["worktree"]).parent / "protocol.jsonl").read_text().splitlines()]
+    prompts = [e for e in events if e[1].endswith("/prompt_async")]
+    assert len(prompts) == count + 1

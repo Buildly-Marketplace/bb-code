@@ -5,8 +5,9 @@ import json
 from typing import Any
 
 
-def classify_tools(tools: list[dict[str, Any]]) -> dict[str, Any]:
+def classify_tools(tools: list[dict[str, Any]], *, inspection: bool = False) -> dict[str, Any]:
     pending: dict[tuple[str, str | None], dict[str, Any]] = {}
+    warnings = []
     historical = 0
     recovered = 0
     attempts: dict[tuple[str, str | None], int] = {}
@@ -31,6 +32,12 @@ def classify_tools(tools: list[dict[str, Any]]) -> dict[str, Any]:
         if name == "bash":
             commands[key[1]] = {"command": args.get("command", ""), "exit": metadata.get("exit"),
                                 "working_directory": args.get("workdir", args.get("cwd", ""))}
+        inspection_miss = name == "read" and str(state.get("error", "")).startswith("Error: File not found:")
+        unavailable = str(state.get("error", "")).startswith("Model tried to call unavailable tool")
+        if inspection and failed and state.get("status") == "error" and (inspection_miss or unavailable):
+            warnings.append({"tool": name, "input": args, "error": state.get("error")})
+            historical += 1
+            continue
         if failed:
             historical += 1
             attempts[key] = attempts.get(key, 0) + 1
@@ -44,6 +51,7 @@ def classify_tools(tools: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "status": "needs_review" if unresolved else "completed",
         "historical_tool_errors": historical,
+        "inspection_warnings": warnings,
         "tool_errors": len(unresolved),
         "recovered_tool_errors": recovered,
         "unresolved_errors": unresolved,

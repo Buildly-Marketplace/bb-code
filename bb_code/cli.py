@@ -709,5 +709,30 @@ def opencode_run(
 
 
 
+@app.command("staged")
+def staged(task: str, check: str = typer.Option(...), scope: str = ".", repo: Path = Path("."), ollama: str = "", model: str = "", issue: int = 0, resume: Path = None, fallback: str = "") -> None:
+    """Plan and test incremental changes in a private clone of committed HEAD."""
+    from .staged import execute
+    settings = load_settings(repo.resolve())
+    if ollama or model:
+        settings = AgentSettings(ollama_url=ollama or settings.ollama_url, model=model or settings.model)
+    try:
+        execute(repo.resolve(), scope, task, check, settings, issue=issue,resume=resume,fallback=fallback)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1)
+
+
+@app.command("publish-staged")
+def publish_staged(candidate: Path, github: str = typer.Option(...), base: str = "main", issue: int = 0, send: bool = False, comment: bool = False) -> None:
+    """Preview a staged pull request. --send pushes and creates a draft PR."""
+    from .staged import publish
+    try:
+        publish(candidate, github, base, issue, send, comment)
+    except (ValueError, OSError, subprocess.SubprocessError) as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1)
+
+
 if __name__ == "__main__":
     app()

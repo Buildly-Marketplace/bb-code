@@ -1,0 +1,18 @@
+{
+  "runs": {
+    "F2gb6eiC": {
+      "description": "",
+      "details": {},
+      "files_changed": [],
+      "finished_at": "",
+      "id": "F2gb6eiC",
+      "label": "OpenCode UI test",
+      "progress": 0,
+      "progress_message": "",
+      "provider": "opencode",
+      "started_at": "2026-07-26T00:02:24",
+      "status": "queued",
+      "summary": ""
+    }
+  }
+}

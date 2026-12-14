@@ -83,7 +83,7 @@ with tempfile.TemporaryDirectory(prefix='bb-code-mac-smoke-') as temp:
             raise AssertionError('Unauthenticated desktop request succeeded')
         except urllib.error.HTTPError as error:
             assert error.code == 403
-        for path in ['/', '/icon.png', '/manifest.json', '/service-worker.js', '/static/ide.js', '/static/providers.js', '/static/projects.js', '/static/mcp.js', '/static/vendor/monaco/vs/editor/editor.main.js']:
+        for path in ['/', '/icon.png', '/manifest.json', '/service-worker.js', '/static/ide.js', '/static/providers.js', '/static/projects.js', '/static/mcp.js', '/static/labs.js', '/static/vendor/monaco/vs/editor/editor.main.js']:
             assert api(path), path
         assert api('/api/workspace')['root'] == str(root)
         status = subprocess.run([str(backend), 'opencode', 'status'], env=env, capture_output=True, text=True, check=True)

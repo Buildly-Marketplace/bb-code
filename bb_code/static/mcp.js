@@ -17,5 +17,6 @@
  }
  $('newMcp').onclick=()=>{selected='';render();};
  const button=document.createElement('button');button.className='icon';button.title='MCP connections';button.textContent='⇄';button.onclick=show;document.querySelector('.activity').appendChild(button);
+ const labsButton=document.createElement('button');labsButton.className='ide-button';labsButton.textContent='Buildly Labs · built-in local MCP';labsButton.onclick=()=>{$('mcpDialog').close();window.bbLabs.show();};$('newMcp').after(labsButton);
  window.bbMCP={show};
 })();

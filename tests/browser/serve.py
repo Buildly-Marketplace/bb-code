@@ -17,14 +17,21 @@ deep.mkdir(parents=True)
 (tmp/'clients').mkdir()
 (tmp/'brands').mkdir()
 monkey.setattr('bb_code.mcp_connections.probe',lambda root, identifier: {'status':'connected','connected':True,'output':'Fixture handshake passed'})
+from bb_code import labs
+labs_fixtures=runpy.run_path('tests/test_labs.py')
+labs_peer=labs_fixtures['labs_api'].__wrapped__()
+labs_url,_=next(labs_peer)
+monkey.setenv('LABS_API_TOKEN','fixture-token')
+labs.save(root,{'base_url':labs_url,'enabled':False})
 from bb_code.run_panel import get_run_panel
 get_run_panel(root / '.bb/runs.json').start_run('Legacy bookkeeping task', 'local')
 class AdviceClient:
     def list_models(self): return ['qwen3.5:9b', 'fixture-cloud-model']
     def generate(self, prompt): return 'Fixture advice only'
 monkey.setattr('bb_code.web_ui.model_client', lambda settings: AdviceClient())
-server=ThreadingHTTPServer(('127.0.0.1',18799),_make_handler(WorkspaceSession(root)))
-print('UI http://127.0.0.1:18799',flush=True)
+port=int(os.environ.get('BB_CODE_TEST_PORT', '18799'))
+server=ThreadingHTTPServer(('127.0.0.1',port),_make_handler(WorkspaceSession(root)))
+print(f'UI http://127.0.0.1:{port}',flush=True)
 try:
     server.serve_forever()
 except KeyboardInterrupt:
@@ -33,3 +40,4 @@ finally:
     from bb_code.opencode_runner import close_runner
     close_runner(root)
     server.server_close()
+    labs_peer.close()

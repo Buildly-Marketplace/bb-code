@@ -14,7 +14,7 @@ if getattr(sys, 'frozen', False):
 
 if len(sys.argv) >= 3 and sys.argv[1] == '--bb-internal':
     module = sys.argv[2]
-    if module not in {'bb_code.process_guard', 'bb_code.model_prepare'}:
+    if module not in {'bb_code.process_guard', 'bb_code.model_prepare', 'bb_code.labs_mcp'}:
         raise SystemExit('Unknown internal worker')
     sys.argv = [module, *sys.argv[3:]]
     runpy.run_module(module, run_name='__main__')

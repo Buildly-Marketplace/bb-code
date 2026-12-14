@@ -1,0 +1,44 @@
+const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
+(async()=>{
+ const browser=await chromium.launch({headless:true,...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{})});
+ try{
+ const page=await browser.newPage(),errors=[],calls=[];
+ page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(r.url().includes('/api/labs/browse'))calls.push(r);});
+ await page.goto(process.env.BB_CODE_UI_URL||'http://127.0.0.1:18799');
+ await page.waitForFunction(()=>Boolean(window.bbLabs&&window.bbIDE?.editor()));
+ if(calls.length)throw Error('Labs requested data before opening');
+ await page.getByTitle('Buildly Labs',{exact:true}).click();
+ await page.locator('#labsDialog').waitFor();
+ await page.waitForTimeout(1200);
+ if(calls.length)throw Error('Opening Labs silently fetched data');
+ await page.getByRole('button',{name:'Products & repos',exact:true}).click();
+ await page.locator('.labs-item').filter({hasText:'Fixture product'}).waitFor();
+ const product=page.locator('.labs-item').filter({hasText:'Fixture product'});
+ if(await product.locator('a').getAttribute('href')!=='https://github.com/example/repo')throw Error('Missing repository link');
+ await product.getByRole('button',{name:'Link to this folder',exact:true}).click();
+ await page.locator('#labsStatus').filter({hasText:'Saved'}).waitFor();
+ await page.getByRole('button',{name:'Features',exact:true}).click();
+ await page.locator('.labs-item').filter({hasText:'Add <script>bad()</script> export'}).waitFor();
+ if(await page.locator('#labsItems script').count())throw Error('Unescaped Labs content');
+ if(await page.locator('#labsNext').isDisabled())throw Error('Missing filtered-page pagination');
+ await page.locator('#labsNext').click();
+ await page.waitForFunction(()=>document.querySelector('#labsPrevious').disabled===false);
+ if(JSON.parse(calls[calls.length-1].postData()).offset!==25)throw Error('Pagination offset incorrect');
+ await page.locator('#labsItems').getByRole('button',{name:'Add to agent prompt',exact:true}).click();
+ if(!(await page.locator('#prompt').inputValue()).includes('Export rows'))throw Error('Task context missing');
+ if(await page.locator('#messages [data-chat-run]').count())throw Error('Task started without review');
+ await page.getByTitle('Buildly Labs',{exact:true}).click();
+ await page.locator('#labsSelection').filter({hasText:'p1'}).waitFor();
+ await page.getByRole('button',{name:'Products & repos',exact:true}).click();
+ await page.locator('.labs-item').filter({hasText:'Fixture product'}).getByRole('button',{name:'Open repo',exact:true}).click();
+ await page.locator('#labsDialog').waitFor({state:'hidden'});
+ await page.getByTitle('Buildly Labs',{exact:true}).click();
+ await page.getByRole('button',{name:'Punchlist',exact:true}).click();
+ await page.locator('.labs-item').filter({hasText:'Fix toolbar'}).waitFor();
+ const count=calls.length;await page.waitForTimeout(1500);if(calls.length!==count)throw Error('Labs polled in background');
+ await page.screenshot({path:'/tmp/bcode-labs.png'});
+ await page.reload();await page.getByTitle('Buildly Labs',{exact:true}).click();await page.locator('#labsSelection').filter({hasText:'p1'}).waitFor();
+ if(errors.length)throw Error(errors.join('\n'));
+ console.log('PASS: on-demand Labs, repo links, product binding, pagination, escaped items, prompt review, punchlist, reload; no JS errors');
+ }finally{await browser.close();}
+})().catch(e=>{console.error(e);process.exitCode=1});

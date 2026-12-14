@@ -19,6 +19,8 @@ from typing import Any
 import requests
 
 from .agent_results import classify_tools
+from .project_memory import project_context
+from .review_flow import REVIEW_PERMISSIONS, answer_prompt, configure_review, contradictory_reuse_percentage, incomplete_answer, inspection_context, is_review
 from .subprocess_entry import worker_command
 from .providers import PROVIDERS, credential
 from . import usage, mcp_connections
@@ -68,7 +70,11 @@ def git(root: Path, *args: str, env: dict[str, str] | None = None, input: bytes 
 
 
 def stage_snapshot(root: Path, env: dict[str, str]) -> None:
-    names = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", env=env)
+    # Update tracked files separately: explicit add -A paths can reject tracked
+    # files beneath a directory now covered by an ignore rule. Never force-add
+    # ignored files; only discover new files through Git's standard exclusions.
+    git(root, "add", "-u", "--", ".", ":(exclude).bb", env=env)
+    names = git(root, "ls-files", "--others", "--exclude-standard", "-z", env=env)
     paths = sorted({p for p in names.split(b"\0") if p and p != b".bb" and not p.startswith(b".bb/")})
     if paths:
         git(root, "--literal-pathspecs", "add", "-A", "--pathspec-from-file=-", "--pathspec-file-nul",
@@ -113,6 +119,12 @@ def collect_diff(worktree: Path, baseline: str) -> tuple[list[str], str]:
         index.unlink(missing_ok=True)
 
 
+def task_assistants(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Compaction summaries are internal context, never the task's answer."""
+    return [m for m in messages if m.get("info", {}).get("role") == "assistant"
+            and not m["info"].get("summary") and m["info"].get("mode") != "compaction"]
+
+
 def runtime_config(settings: AgentSettings, root: Path | None = None) -> dict[str, Any]:
     if settings.provider == "ollama":
         base = settings.ollama_url.rstrip("/") + "/v1"
@@ -139,9 +151,9 @@ def runtime_config(settings: AgentSettings, root: Path | None = None) -> dict[st
         "provider": {"bb-code": {"npm": "@ai-sdk/anthropic" if settings.provider == "anthropic" else "@ai-sdk/openai-compatible", "name": "Buildly Code model",
             "options": {"baseURL": base, "apiKey": key},
             "models": {settings.model: {"name": settings.model, "tool_call": True,
-                "limit": {"context": 16384, "output": 4096}}}}},
+                "limit": {"context": 32768, "output": 8192}}}}},
         "agent": {"bb-code": {"mode": "primary", "description": "Approval-gated Buildly Code agent",
-            "prompt": "Complete the user's coding task. Inspect files, make focused edits, and run relevant tests. Report actual test results and limitations. Do not commit or push. Ask permission before edits or commands.",
+            "prompt": "Complete the user's coding task. Inspect files, make focused edits, and run relevant tests. For large features, implement and verify one small slice at a time. Use targeted edits instead of generating entire existing files; keep each tool call small enough to finish in one response. Report actual test results and limitations. For repository reviews, preserve the requested scope: cover purpose, workflows, dependencies, ranked evidence-backed findings, and verification limits. Budget context by using grep/glob first and explicit read offsets with at most 120 lines per read for large files. Verify imports and definitions before claiming they are missing; distinguish functional defects from style preferences. Cite file paths for findings. Never invent test results or corrected APIs. Do not commit or push. Use the permission system for edits and commands; continue when it authorizes an operation.",
             "permission": PERMISSIONS}},
         "permission": PERMISSIONS,
     }
@@ -160,9 +172,9 @@ def prepare_model(settings: AgentSettings, config: dict[str, Any]) -> dict[str, 
     response.raise_for_status()
     if "tools" not in response.json().get("capabilities", []):
         raise ValueError(f"Model {settings.model} does not advertise tool support. Select a tool-capable model in Settings.")
-    alias = "bb-code-agent-" + hashlib.sha256(settings.model.encode()).hexdigest()[:12] + ":16k"
+    alias = "bb-code-agent-" + hashlib.sha256(settings.model.encode()).hexdigest()[:12] + ":32k"
     response = requests.post(base + "/api/create", json={"model": alias, "from": settings.model,
-        "stream": False, "parameters": {"num_ctx": 16384, "temperature": 0.2}}, timeout=120)
+        "stream": False, "parameters": {"num_ctx": 32768, "temperature": 0.2}}, timeout=120)
     response.raise_for_status()
     data = response.json()
     if data.get("error") or data.get("status") != "success":
@@ -208,9 +220,10 @@ class OpenCodeRunner:
                 raise ValueError("This runner is closed.")
             if self.active:
                 raise ValueError("An agent run is already active in this workspace. Cancel it or wait for completion.")
+            context, context_sources = project_context(root, self.store.list_runs())
             run = self.store.start_run(task[:120], "opencode", {"task": task, "repository": str(root),
-                "model": settings.model, "model_provider": settings.provider, "runtime_version": SUPPORTED_VERSION})
-            control = {"stop": threading.Event(), "proc": None, "session": None,
+                "model": settings.model, "model_provider": settings.provider, "runtime_version": SUPPORTED_VERSION, "approval_mode": "ask", "context_sources": context_sources})
+            control = {"review": is_review(task), "answer_phase": False, "inspection_tools": [], "context": context, "stop": threading.Event(), "proc": None, "session": None,
                        "thread": None, "api_lock": threading.Lock(), "process_lock": threading.Lock()}
             self.active[run["id"]] = control
             thread = threading.Thread(target=self._execute, args=(run["id"], root, task, config, binary, control, settings), daemon=True)
@@ -233,13 +246,15 @@ class OpenCodeRunner:
         return response.json() if response.content else None
 
     def _execute(self, run_id: str, root: Path, task: str, config: dict, binary: str, control: dict, settings: AgentSettings) -> None:
-        worktree = self.directory / run_id / "worktree"
+        worktree = (self.directory / run_id / "worktree").resolve()
         baseline = None
         result_status, result_text = "failed", "Agent did not finish."
         try:
             self.store.update_run(run_id, status="running", progress_message="Preparing model context")
             config = self._prepare_model(settings, config, worktree.parent, control)
-            self._details(run_id, effective_model=config["model"], context_tokens=16384)
+            if control["review"]:
+                configure_review(config)
+            self._details(run_id, review_mode=control["review"], effective_model=config["model"], context_tokens=32768)
             if control["stop"].is_set():
                 return
             self.store.update_run(run_id, progress_message="Preparing isolated worktree")
@@ -249,6 +264,13 @@ class OpenCodeRunner:
             finally:
                 _GIT_STATE.stop = None
             self._details(run_id, worktree=str(worktree), baseline=baseline)
+            inventory = ""
+            if control["review"]:
+                names = git(worktree, "ls-files", "--cached", "--others", "--exclude-standard", "-z")
+                paths = [os.fsdecode(p) for p in names.split(b"\0") if p]
+                paths = [p for p in paths if Path(p).suffix in {".py", ".md", ".toml"} and not set(Path(p).parts) & {".bb", ".git", ".venv", "venv", "node_modules", "vendor", "migrations"}]
+                inventory = "\n".join(sorted(set(paths))[:250])[:10000]
+                control["context"] += f"\nSOURCE INSPECTION DIRECTORY: {worktree}\nUse paths relative to this directory. Original project paths above describe runtime locations only. Do not inspect dependencies or the original checkout.\nGit source inventory:\n{inventory}"
             if control["stop"].is_set():
                 return
             with socket.socket() as sock:
@@ -291,7 +313,7 @@ class OpenCodeRunner:
                 if any(statuses.get(name) != "connected" for name in config["mcp"]):
                     raise ValueError("An enabled MCP connection failed. Test or disable it in MCP Connections before retrying.")
             # Session-scoped rules override inherited project agent permissions.
-            rules = [{"permission": action, "pattern": "*", "action": effect} for action, effect in PERMISSIONS.items()]
+            rules = [{"permission": action, "pattern": "*", "action": effect} for action, effect in (REVIEW_PERMISSIONS if control["review"] else PERMISSIONS).items()]
             session = self._request(control, "POST", "/session", json={"title": task[:120], "permission": rules})
             control["session"] = session["id"]
             self._details(run_id, session_id=session["id"])
@@ -300,7 +322,7 @@ class OpenCodeRunner:
                     return
                 self._request(control, "POST", f"/session/{session['id']}/prompt_async", json={
                     "agent": "bb-code", "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
-                    "parts": [{"type": "text", "text": task}]})
+                    "parts": [{"type": "text", "text": task}, {"type": "text", "text": inspection_context(control["context"], str(root), str(worktree), readonly=control["review"])}]})
             self.store.update_run(run_id, progress_message="Agent running")
             deadline = time.monotonic() + int(os.getenv("BB_CODE_AGENT_TIMEOUT", "1800"))
             empty_idle = 0
@@ -308,40 +330,120 @@ class OpenCodeRunner:
                 if time.monotonic() > deadline:
                     raise RuntimeError("Agent run timed out and was stopped.")
                 sid = control["session"]
-                permissions = self._request(control, "GET", "/permission")
-                permissions = [p for p in permissions if p.get("sessionID") == sid]
+                permissions = self._poll_permissions(run_id, control)
                 messages = self._request(control, "GET", f"/session/{sid}/message")
-                assistants = [m for m in messages if m.get("info", {}).get("role") == "assistant"]
-                for assistant in assistants:
+                all_assistants = [m for m in messages if m.get("info", {}).get("role") == "assistant"]
+                assistants = task_assistants(messages)
+                for assistant in all_assistants:
                     info = assistant.get('info', {})
                     if info.get('id') and info.get('time', {}).get('completed'):
                         usage.record(settings.provider, settings.model, info.get('tokens'),
                                      event_id='run:' + run_id + ':' + info['id'], run_id=run_id,
                                      workspace=str(root), source='agent', runtime=True)
                 output = "\n".join(p.get("text", "") for m in assistants for p in m.get("parts", []) if p.get("type") == "text")
-                tools = [{"id": p.get("callID", p.get("id")), "tool": p.get("tool"), "state": p.get("state", {})} for m in assistants for p in m.get("parts", []) if p.get("type") == "tool"]
-                self._details(run_id, output=output[-100000:], permissions=permissions, tools=tools[-30:])
-                self.store.update_run(run_id, progress_message="Waiting for approval" if permissions else "Agent running")
+                phase_tools = [{"id": p.get("callID", p.get("id")), "tool": p.get("tool"), "state": p.get("state", {})} for m in assistants for p in m.get("parts", []) if p.get("type") == "tool"]
+                tools = control["inspection_tools"] + phase_tools
+                fingerprint = hashlib.sha256(json.dumps([output, tools], sort_keys=True).encode()).hexdigest()
+                if fingerprint != control.get("activity_fingerprint"):
+                    control["activity_fingerprint"] = fingerprint
+                    control["activity_at"] = time.time()
+                running = next((t for t in reversed(tools) if t["state"].get("status") == "running"), None)
+                progress = "Waiting for approval" if permissions else (
+                    "Running " + str(running["tool"]) if running else "Writing the final answer" if control["answer_phase"] else "Model thinking · waiting for the next response")
+                self._details(run_id, output=output[-100000:], permissions=permissions, tools=tools[-30:],
+                              runtime_checked_at=time.time(), activity_at=control.get("activity_at"))
+                self.store.update_run(run_id, progress_message=progress)
                 statuses = self._request(control, "GET", "/session/status")
                 idle = statuses.get(sid, {}).get("type", "idle") == "idle"
                 if not idle or permissions:
                     empty_idle = 0
                     continue
-                if assistants:
+                if assistants and all_assistants[-1] is assistants[-1]:
                     last = assistants[-1]["info"]
+                    response_key = (sid, last.get("id"), len(all_assistants))
+                    if control.get("continued_response") == response_key:
+                        self.store.update_run(run_id, progress_message="Resuming interrupted model response")
+                        continue
                     if last.get("error"):
+                        if "SSE read timed out" in json.dumps(last["error"]):
+                            if self._continue_response(run_id, control, sid, config, "stream_timeout"):
+                                control["continued_response"] = response_key
+                                empty_idle = 0
+                                continue
+                            result_status = "needs_review"
+                            result_text = "The model stream repeatedly timed out. The task is incomplete; any partial changes and tool results are retained for review."
+                            break
                         raise RuntimeError(json.dumps(last["error"])[:1500])
                     if last.get("time", {}).get("completed") and last.get("finish") not in (None, "tool-calls", "unknown"):
-                        if last.get("finish") in ("length", "content-filter"):
+                        if last.get("finish") == "length":
+                            if not self._continue_response(run_id, control, sid, config, "length"):
+                                result_status = "needs_review"
+                                result_text = "The model reached its response limit after two continuation attempts. The task is incomplete; any partial changes and tool results are retained for review."
+                                self._details(run_id, verification="Task incomplete: model response limit reached repeatedly.")
+                                break
+                            control["continued_response"] = response_key
+                            empty_idle = 0
+                            continue
+                        if last.get("finish") == "content-filter":
                             raise RuntimeError(f"Agent stopped before completion: {last['finish']}")
-                        outcome = classify_tools(tools)
+                        if control["review"] and not control["answer_phase"]:
+                            control["inspection_tools"] = tools
+                            control["answer_phase"] = True
+                            with control["api_lock"]:
+                                if control["stop"].is_set():
+                                    raise RunCancelled()
+                                final_session = self._request(control, "POST", "/session", json={
+                                    "title": "Answer: " + task[:100],
+                                    "permission": [{"permission": "*", "pattern": "*", "action": "deny"}]})
+                                control["session"] = final_session["id"]
+                                self._details(run_id, answer_session_id=final_session["id"], phase="answer")
+                                self._request(control, "POST", f"/session/{final_session['id']}/prompt_async", json={
+                                    "agent": "bb-answer", "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
+                                    "parts": [{"type": "text", "text": answer_prompt(task, control["context"], tools, inventory)}]})
+                            empty_idle = 0
+                            continue
+                        final_text = "\n".join(p.get("text", "") for p in assistants[-1].get("parts", []) if p.get("type") == "text").strip()
+                        if not final_text:
+                            if self._continue_response(run_id, control, sid, config, "empty_response"):
+                                control["continued_response"] = response_key
+                                empty_idle = 0
+                                continue
+                            result_status = "needs_review"
+                            result_text = "The model stopped without a final answer after recovery attempts. The task is incomplete; inspect retained tool results and any partial changes."
+                            self._details(run_id, verification="No final answer was produced. Task completion is unverified.")
+                            break
+                        outcome = classify_tools(tools, inspection=control["review"])
                         result_status = outcome.pop("status")
                         self._details(run_id, **outcome)
-                        result_text = output[-10000:] or "Agent finished; inspect the diff and tool results."
-                        if result_status == "needs_review":
+                        contradictory = control["review"] and contradictory_reuse_percentage(task, final_text)
+                        if contradictory and not control.get("answer_corrected"):
+                            control["answer_corrected"] = True
+                            with control["api_lock"]:
+                                if control["stop"].is_set():
+                                    raise RunCancelled()
+                                corrected_session = self._request(control, "POST", "/session", json={
+                                    "title": "Correct answer: " + task[:80],
+                                    "permission": [{"permission": "*", "pattern": "*", "action": "deny"}]})
+                                control["session"] = corrected_session["id"]
+                                self._request(control, "POST", f"/session/{corrected_session['id']}/prompt_async", json={
+                                    "agent": "bb-answer", "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
+                                    "parts": [{"type": "text", "text": answer_prompt(task, control["context"], tools, inventory) + "\nCorrection required: the previous draft invented a numerical reuse percentage while admitting no comparison measured it. Do not include ANY numerical reuse estimate. Give only supported qualitative findings and explicitly say that the percentage is unknown. Do not use tools."}]})
+                            self._details(run_id, answer_corrected=True, answer_session_id=corrected_session["id"])
+                            empty_idle = 0
+                            continue
+                        result_text = final_text or "Agent finished; inspect the diff and tool results."
+                        if contradictory:
+                            result_status = "needs_review"
+                            result_text = "The answer contains an unsupported reuse percentage and needs factual review.\n" + result_text
+                            self._details(run_id, verification="Unsupported quantitative claim remained after correction.")
+                        if control["review"] and incomplete_answer(final_text):
+                            result_status = "needs_review"
+                            self._details(run_id, verification="The model did not produce a substantive answer. Inspection results are retained.")
+                            result_text = "The model finished inspecting but did not answer the question. " + (final_text or "No answer was returned.")
+                        if result_status == "needs_review" and outcome["tool_errors"]:
                             result_text = "Agent stopped with unresolved operations.\n" + result_text
                         commands = [f"{c['command']}: exit {c['exit']}" for c in outcome["command_results"]]
-                        if commands:
+                        if commands and not control["review"]:
                             result_text += "\n\nLatest command results:\n" + "\n".join(commands)
                         break
                 empty_idle += 1
@@ -351,6 +453,9 @@ class OpenCodeRunner:
             result_text = "Cancellation requested."
         except Exception as exc:
             result_text = str(exc)
+            if not baseline:
+                result_text = "Could not prepare the review workspace. The agent did not start.\n" + result_text
+                self._details(run_id, verification="No agent changes were made. Fix workspace preparation and retry.")
         finally:
             cleanup_error = None
             try:
@@ -372,6 +477,24 @@ class OpenCodeRunner:
                 self.store.update_run(run_id, status=result_status, summary=result_text, files_changed=files,
                                       finished_at=self.store._now(), progress=100, progress_message=result_status)
                 self.active.pop(run_id, None)
+
+    def _continue_response(self, run_id: str, control: dict, sid: str, config: dict, reason: str) -> bool:
+        attempts = control.get("response_continuations", 0)
+        if attempts >= 2:
+            return False
+        with control["api_lock"]:
+            if control["stop"].is_set():
+                raise RunCancelled()
+            self._request(control, "POST", f"/session/{sid}/prompt_async", json={
+                "agent": "bb-answer" if control["answer_phase"] else "bb-code",
+                "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
+                "parts": [{"type": "text", "text": "Your previous response was interrupted (" + reason + "). Continue the same task from the existing workspace and completed tool results. Do not restart or repeat completed operations. Inspect current state before retrying any interrupted edit. Make only the next small focused edit per tool call, not a full-file rewrite; run relevant tests. Keep explanations brief. If this is an answer-only session, give a concise final answer now without tools."}]})
+        control["response_continuations"] = attempts + 1
+        key = {"length": "length_continuations", "stream_timeout": "stream_continuations", "empty_response": "empty_continuations"}[reason]
+        control[key] = control.get(key, 0) + 1
+        self._details(run_id, response_continuations=attempts + 1, **{key: control[key]})
+        self.store.update_run(run_id, progress_message="Resuming interrupted model response (" + str(attempts + 1) + "/2)")
+        return True
 
     def _spawn(self, control: dict, command: list[str], **kwargs: Any) -> subprocess.Popen:
         with control["process_lock"]:
@@ -439,9 +562,24 @@ class OpenCodeRunner:
                     proc.stdin.close()
             return self.store.get_run(run_id)
 
+    def _poll_permissions(self, run_id: str, control: dict) -> list[dict]:
+        """Serialize task-wide approvals with revocation and individual replies."""
+        from urllib.parse import quote
+        with control["api_lock"]:
+            pending = self._request(control, "GET", "/permission")
+            pending = [p for p in pending if p.get("sessionID") == control["session"]]
+            if control.get("approve_run") and not control["stop"].is_set():
+                for permission in pending:
+                    if control["stop"].is_set():
+                        break
+                    self._request(control, "POST", f"/permission/{quote(permission['id'], safe='')}/reply",
+                                  json={"reply": "once"})
+                return []
+            return pending
+
     def reply(self, run_id: str, request_id: str, reply: str) -> None:
-        if reply not in {"once", "reject"}:
-            raise ValueError("Approval must be once or reject.")
+        if reply not in {"once", "reject", "run", "ask"}:
+            raise ValueError("Approval must be once, reject, run, or ask.")
         with self.lock:
             control = self.active.get(run_id)
         if not control or control["stop"].is_set():
@@ -449,6 +587,10 @@ class OpenCodeRunner:
         with control["api_lock"]:
             if control["stop"].is_set():
                 raise ValueError("This run is cancelling.")
+            if reply in {"run", "ask"}:
+                control["approve_run"] = reply == "run"
+                self._details(run_id, approval_mode=reply)
+                return
             pending = self._request(control, "GET", "/permission")
             if not any(p.get("id") == request_id and p.get("sessionID") == control["session"] for p in pending):
                 raise ValueError("Permission request is no longer pending for this run.")

@@ -160,6 +160,9 @@ def runtime_servers(root, only=None):
         else:
             entry.update(command=server['command'],environment={name:value for name,value in {**os.environ,**runtime_environment(root)}.items() if name in server['environment']})
         servers['bbmcp_'+server['id']] = entry
+    if only is None:
+        from .labs import runtime_server
+        servers.update(runtime_server(root))
     if only is not None and not servers: raise ValueError('Connection not found')
     return servers
 

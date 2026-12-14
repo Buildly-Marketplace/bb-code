@@ -283,7 +283,9 @@ The first SwiftUI client embeds the existing workspace UI and bundles its Python
 
 The desktop and browser UI include a locally bundled Monaco editor, lazy folder Explorer, filename search (Cmd/Ctrl+P), editable tabs, and save (Cmd/Ctrl+S). Saved tab paths and expanded folders reopen per workspace. Unsaved drafts prompt before leaving; saves reject stale revisions if another process changed the file. The project picker browses directories and recent workspaces. Explorer, chat, and the bottom panel can be resized or collapsed.
 
-Agent Activity shows observed tool operations, command results, and changed files in the isolated checkout. Click a changed file for a read-only before/after comparison. “Follow files” is opt-in; opening your source code pauses following. Switching projects requires finishing or cancelling the active agent run.
+Agent Chat keeps a live status above the conversation: elapsed time, current phase, runtime connection freshness, and time since the last output. Long quiet periods are shown explicitly. **Allow all for this task** approves subsequent edits, commands, external-path requests, and enabled MCP tools for that run after confirmation; **Ask before actions** revokes future automatic approvals. Commands and MCP tools can affect your machine or external services; the isolated checkout is not a security sandbox. Approval never carries into a new task.
+
+Agent Activity opens only when you choose **Activity & changes** or its panel tab. It shows observed tool operations, command results, and changed files in the isolated checkout. Click a changed file for a read-only before/after comparison. “Follow files” is opt-in; opening your source code pauses following. Switching projects requires finishing or cancelling the active agent run.
 
 ### Bring your own provider credentials
 
@@ -309,3 +311,64 @@ Save and test a connection, then enable it for one project, a saved project grou
 Remote servers support bearer tokens from an environment variable or macOS Keychain/session storage. OAuth-only sign-in is not included in this version. Local servers use an explicit executable/argument array and the backend's environment; prefer absolute executable paths in the native app. Server runtimes such as Node, Python, or Docker are not installed automatically. Connection definitions and inheritance live in `~/.bb-code/mcp-connections.json`, outside repositories. Avoid secrets in command arguments and endpoint URLs.
 
 Validation: `BB_TEST_MCP_RUNTIME=1 python -m pytest -q tests/test_project_library_mcp.py` exercises actual pinned-runtime stdio and HTTP handshakes. `python macos/scripts/smoke-mcp.py` uses a deterministic local model fixture to verify tool approval; add `--live` to use Alderaan.
+
+
+### Buildly Labs (optional, lightweight)
+
+Open **Labs** in the activity bar (also available from MCP Connections). Save the Labs URL, then add an API token with `read:products` and `read:backlog` scopes. Tokens use macOS Keychain, this backend session, or `LABS_API_TOKEN`; they are never included in tool arguments or project settings.
+
+Choose **Products & repos**, select a product, and browse **Features**, **Issues**, **Punchlist**, or **Tasks**. **Link to this folder** remembers its local checkout; **Open [folder]** opens a previously linked checkout. Repository links come from Labs product metadata; this version does not clone repositories automatically. **Add to agent prompt** inserts one selected item for review before starting an agent. Labs data stays out of cloud model requests unless you select a cloud model and send it as context.
+
+Enable **local Labs MCP** per folder to expose three read-only tools to Agent mode. The worker starts only with an enabled agent task and stops with its runtime. There are no scheduled syncs, watchers, embeddings, databases, containers, additional model processes, or new Python dependencies. Disabling Labs adds no worker process. Requests fetch one bounded page; filtered feature/issue pages may be empty while later pages contain matches. No Labs statuses or remote items are changed automatically.
+
+See [Labs integration and performance](devdocs/guides/labs-integration.md) for API compatibility, limits, tests, and external MCP setup.
+
+### Automatic Mac updates
+
+Starting with 0.5.0, Buildly Code checks its GitHub repository at launch and every six hours while open, and downloads newer stable release installers automatically. Use **Buildly Code → Check for Updates…** to check manually or turn off automatic checks/downloads. An **Update ready…** button appears after checksum verification. Installation requires confirmation, no active agent tasks, and saved editor drafts; macOS Installer updates the frontend and backend together. Projects and settings remain in place.
+
+Publish matching versioned installers through the included GitHub release workflow. See [release updates and one-time signing setup](devdocs/guides/release-updates.md).
+
+### Staged feature development
+
+Run the local Ollama planner against a trusted repository's **committed HEAD**.
+It creates a persistent local clone and feature branch. Local uncommitted work and
+ignored dependencies are excluded. Use an absolute interpreter path for a
+virtual environment outside the clone. Test commands run without a shell.
+A clone isolates Git changes but does not sandbox code execution. Use a
+disposable development environment without live credentials or database access.
+
+```sh
+bcode --cli -- staged "Implement the feature and preserve existing reports" --scope modern --check "/absolute/path/to/venv/bin/python -m pytest -q" --issue 42
+```
+
+The command prints the candidate path. Its parent contains run.json with the
+plan, base commit, and successful checkpoints. Each step must add application
+code and tests, and pass the specified command. Pytest runs must keep every
+previous passing test and add a new passing case. Django projects using
+python -m pytest also run makemigrations --noinput. Failed steps are discarded
+and retried twice. Inspect the diff and run independent acceptance tests before
+publishing. Successful steps alone do not prove the entire feature is complete.
+
+Preview a draft pull request with the candidate path printed above:
+
+```sh
+bcode --cli -- publish-staged /path/to/candidate --github OWNER/REPO --base main --issue 42
+```
+
+Add --send to push the tested branch and open a draft PR with the GitHub CLI.
+Add --comment to also post a link on the specified issue. Requires Git push
+access over HTTPS and authenticated gh. Issue references use Refs, leaving
+closure to the reviewer. Incomplete, changed, dirty or stale candidates are
+blocked. No force push or merge is attempted. Review the preview for sensitive
+task text, local paths and model-generated descriptions before sending.
+
+### Staged tasks in 0.7.0
+
+Open **Staged task · Python** in Agent Chat. Type the goal in the composer, then use **Start staged**. The normal Send button keeps its existing behavior. The panel uses the local Ollama model and the project's `.venv/bin/python -m pytest -q`, under `modern/` for a modern Django project. Only use trusted repositories. Generated tests and Django migrations run with your user permissions, and a private Git clone is not an OS sandbox. Uncommitted project files are excluded.
+
+The plan starts with 3–20 steps. A blocked step can split in two after three attempts, to a maximum depth of three splits and 40 total steps. The editor supports inserting before a Python symbol, replacing a single definition or appending content. Tests and migrations from earlier checkpoints are protected. **Pause** takes effect on a progress event. A running test can finish first. **Resume** copies the last verified commit into a fresh candidate and rechecks the baseline. In-progress edits are left in the prior clone. A run interrupted before a plan was saved must be restarted.
+
+For the CLI, repeat the same task, repository, issue, scope and check with `--resume /path/to/candidate`. Add `--fallback qwen2.5-coder:14b` to use another installed Ollama model on edit retries. On desktop the optional `code` split-model override supplies this setting. Neither option enables cloud fallback.
+
+Local state is kept under `~/.bb-code/staged/` (or `$BB_CODE_STATE_DIR/staged/`). This includes full Git clones, test commands, goals, plans, changed code, checkpoint hashes and a per-project index of files and completed step titles. Desktop status is in `~/.bb-code/checkpoints/`. Keep secrets out of task descriptions and test arguments. Review disk usage periodically and retain any candidates you need before deleting old runs. A passing set of steps still needs independent acceptance tests and human review. Publication remains a separate explicit action.
