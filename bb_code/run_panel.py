@@ -34,6 +34,17 @@ class _RunStore:
                 finally:
                     fcntl.flock(lock, fcntl.LOCK_UN)
 
+    @contextmanager
+    def _reading(self):
+        """Like ``_transaction``, but never creates files: with no run history yet there is
+        nothing to lock, and reading must not leave a ``.bb`` folder in the user's project."""
+        if self.db_path.exists():
+            with self._transaction():
+                yield
+        else:
+            with self._lock:
+                yield
+
     @staticmethod
     def _now() -> str:
         return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -167,12 +178,12 @@ class _RunStore:
         return self.update_run(run_id, status="cancelled", finished_at=self._now(), progress=100)
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        with self._transaction():
+        with self._reading():
             raw = self._runs.get(run_id)
             return copy.deepcopy(raw) if isinstance(raw, dict) else None
 
     def list_runs(self) -> list[dict[str, Any]]:
-        with self._transaction():
+        with self._reading():
             return copy.deepcopy(list(self._runs.values()))
 
     def recent_runs(self, limit: int = 20) -> list[dict[str, Any]]:
