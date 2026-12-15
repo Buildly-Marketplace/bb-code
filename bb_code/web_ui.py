@@ -2227,6 +2227,8 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                         self._send_json(project_library.organize(root, payload))
                 elif parsed.path == "/api/labs/config":
                     self._send_json(labs.save(root, payload))
+                elif parsed.path == "/api/labs/oauth":
+                    self._send_json(labs.oauth(root, payload))
                 elif parsed.path == "/api/labs/key":
                     self._send_json(labs.key(root, payload))
                 elif parsed.path == "/api/labs/compare":

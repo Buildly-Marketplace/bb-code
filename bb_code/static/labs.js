@@ -1,8 +1,8 @@
-/* Labs has no polling loop. Requests happen only after an explicit user action. */
+/* Only a pending OAuth login polls local status. */
 (() => {
  const esc=escapeHtml, post=(path,data)=>api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
  let settings=null, product='', kind='products', offset=0, sequence=0, page=null;
- document.body.insertAdjacentHTML('beforeend',`<dialog id="labsDialog" class="ide-dialog library-dialog"><header><strong>ProductLabs</strong><button class="ide-button" id="labsClose">Close</button></header><div class="dialog-body labs-body"><details id="labsSettings"><summary>Connection & project settings</summary><form id="labsForm" class="mcp-form"><label>ProductLabs URL<input id="labsBase" type="url" required></label><label>Linked product ID<input id="labsProduct" maxlength="200"></label><label style="display:flex"><input id="labsEnabled" type="checkbox" style="width:auto"> Enable local Labs MCP for new agent tasks in this folder</label><button type="submit" class="ide-button">Save settings</button></form><div class="mcp-form"><label>Labs API token<input id="labsToken" type="password" autocomplete="off" placeholder="Token with read:products and read:backlog"></label><label style="display:flex"><input id="labsRemember" type="checkbox" style="width:auto"> Store in macOS Keychain</label><button id="labsSaveToken" class="ide-button">Save token</button> <button id="labsRemoveToken" class="ide-button">Remove saved token</button><p class="muted"><a id="labsKeys" target="_blank" rel="noopener noreferrer">Create a ProductLabs API token ↗</a> with read:products and read:backlog. LABS_API_TOKEN takes precedence. Save the URL before saving a token. Changing the Labs server clears existing product links and MCP opt-ins. Only the selected item enters your prompt; using a cloud model sends that selected context to its provider.</p></div></details><p id="labsConnection" class="muted"></p><div class="provider-actions" id="labsTabs"><button data-labs-kind="products" class="ide-button">Products & repos</button><button data-labs-kind="features" class="ide-button">Features</button><button data-labs-kind="issues" class="ide-button">Issues</button><button data-labs-kind="punchlist" class="ide-button">Punchlist</button><button data-labs-kind="tasks" class="ide-button">Tasks</button></div><div class="provider-actions"><a id="labsBoard" target="_blank" rel="noopener noreferrer">Manage in ProductLabs ↗</a><button id="labsRefresh" class="ide-button">Refresh issues</button></div>
+ document.body.insertAdjacentHTML('beforeend',`<dialog id="labsDialog" class="ide-dialog library-dialog"><header><strong>ProductLabs</strong><button class="ide-button" id="labsClose">Close</button></header><div class="dialog-body labs-body"><section id="labsAuth" hidden><button class="ide-button" id="labsLogin">Sign in with Buildly</button> <span id="labsIdentity"></span><p>ProductLabs grants read and write access to products and backlog. Buildly Code only reads them. Sign-in lasts for this session.</p></section><details id="labsSettings"><summary>Connection & project settings</summary><form id="labsForm" class="mcp-form"><label>ProductLabs URL<input id="labsBase" type="url" required></label><label>Linked product ID<input id="labsProduct" maxlength="200"></label><label style="display:flex"><input id="labsEnabled" type="checkbox" style="width:auto"> Enable local Labs MCP for new agent tasks in this folder</label><button type="submit" class="ide-button">Save settings</button></form><div class="mcp-form"><label>Labs API token<input id="labsToken" type="password" autocomplete="off" placeholder="Token with read:products and read:backlog"></label><label style="display:flex"><input id="labsRemember" type="checkbox" style="width:auto"> Store in macOS Keychain</label><button id="labsSaveToken" class="ide-button">Save token</button> <button id="labsRemoveToken" class="ide-button">Remove saved token</button><p class="muted"><a id="labsKeys" target="_blank" rel="noopener noreferrer">Create a ProductLabs API token ↗</a> with read:products and read:backlog. LABS_API_TOKEN takes precedence. Save the URL before saving a token. Changing the Labs server clears existing product links and MCP opt-ins. Only the selected item enters your prompt; using a cloud model sends that selected context to its provider.</p></div></details><p id="labsConnection" class="muted"></p><div class="provider-actions" id="labsTabs"><button data-labs-kind="products" class="ide-button">Products & repos</button><button data-labs-kind="features" class="ide-button">Features</button><button data-labs-kind="issues" class="ide-button">Issues</button><button data-labs-kind="punchlist" class="ide-button">Punchlist</button><button data-labs-kind="tasks" class="ide-button">Tasks</button></div><div class="provider-actions"><a id="labsBoard" target="_blank" rel="noopener noreferrer">Manage in ProductLabs ↗</a><button id="labsRefresh" class="ide-button">Refresh issues</button></div>
 <details id="labsDev"><summary>Developer tools · optional GitHub</summary>
 <p>Compare explicit issue links on this page with the latest 25 GitHub issues. No changes are sent.</p>
 <button class="ide-button" id="labsCompare">Compare with GitHub</button><div id="labsDiff"></div></details>
@@ -19,8 +19,44 @@
    $('labsCompare').disabled=!product||product!==settings.product_id;
    $('labsRefresh').disabled=!product;
  }
- function paint(){board(); $('labsBase').value=settings.base_url;$('labsProduct').value=product;$('labsEnabled').checked=settings.enabled;$('labsRemember').checked=navigator.platform.includes('Mac');$('labsConnection').textContent=`${settings.credential_available?'Token available':'Add a token to connect'} · ${settings.workspace}`;$('labsSelection').textContent=product?`Selected product: ${product}`:'Select a product, then browse its work items.'; }
- async function show(){const request=++sequence;try{settings=await api('/api/labs/config');if(request!==sequence)return;product=settings.product_id;kind='products';offset=0;page=null;$('labsDev').open=false;paint();$('labsItems').replaceChildren();$('labsPrevious').disabled=true;$('labsNext').disabled=true;$('labsSettings').open=!settings.credential_available;status(product?'Refresh issues or choose a work type.':'Choose Products & repos to connect a product.');$('labsDialog').showModal();}catch(e){setStatus(String(e));}}
+ function paint(){
+   board();
+   const auth=settings.oauth;
+   $('labsAuth').hidden=!auth||auth==='unsupported';
+   $('labsLogin').textContent=auth==='pending'?'Cancel sign-in':auth==='signed_in'?'Sign out':'Sign in with Buildly';
+   $('labsIdentity').textContent=({signed_in:'Signed in with Buildly',pending:'Finish signing in in your browser.',expired:'Sign-in expired.',denied:'Sign-in declined.',failed:'Token exchange failed.'})[auth]||'';
+    $('labsBase').value=settings.base_url;$('labsProduct').value=product;$('labsEnabled').checked=settings.enabled;$('labsRemember').checked=navigator.platform.includes('Mac');$('labsConnection').textContent=`${settings.credential_available?'Token available':'Add a token to connect'} · ${settings.workspace}`;$('labsSelection').textContent=product?`Selected product: ${product}`:'Select a product, then browse its work items.'; }
+ async function show(){const request=++sequence;try{settings=await api('/api/labs/config');if(request!==sequence)return;product=settings.product_id;kind='products';offset=0;page=null;$('labsDev').open=false;paint();$('labsItems').replaceChildren();$('labsPrevious').disabled=true;$('labsNext').disabled=true;$('labsSettings').open=!settings.credential_available;status(product?'Refresh issues or choose a work type.':'Choose Products & repos to connect a product.');$('labsDialog').showModal();watchAuth();}catch(e){setStatus(String(e));}}
+ let authTimer;
+ function watchAuth(){
+   clearTimeout(authTimer);
+   if(settings.oauth!=='pending'||!$('labsDialog').open)return;
+   const workspace=settings.workspace;
+   authTimer=setTimeout(async()=>{
+     try{
+       const current=await api('/api/labs/config');
+       if(!$('labsDialog').open||workspace!==current.workspace||settings.oauth!=='pending')return;
+       if(current.oauth==='pending'){watchAuth();return;}
+       settings=current;paint();
+       if(current.oauth==='signed_in'){
+         $('labsSettings').open=false;
+         kind=product?'issues':'products';await load();
+       }else status('Sign-in did not complete. You can try again.');
+     }catch(e){status(String(e));}
+   },1000);
+ }
+ $('labsLogin').onclick=async()=>{
+   const action=['pending','signed_in'].includes(settings.oauth)?'logout':'start';
+   $('labsLogin').disabled=true;
+   try{
+     ++sequence;
+     settings=await post('/api/labs/oauth',{action});
+     paint();watchAuth();
+     $('labsItems').replaceChildren();$('labsDiff').replaceChildren();page=null;
+     $('labsPrevious').disabled=$('labsNext').disabled=true;
+     status(action==='start'?'Waiting for Buildly…':'Session closed. Saved API tokens remain available.');
+   }catch(e){status(String(e));}finally{$('labsLogin').disabled=false;}
+ };
  $('labsDialog').addEventListener('cancel',()=>{++sequence;});
  $('labsClose').onclick=()=>{++sequence;$('labsDialog').close();};
  async function save(){++sequence;$('labsItems').replaceChildren();$('labsPrevious').disabled=true;$('labsNext').disabled=true;settings=await post('/api/labs/config',{base_url:$('labsBase').value,product_id:$('labsProduct').value,enabled:$('labsEnabled').checked});product=settings.product_id;paint();status('Saved. MCP settings apply to new agent tasks.');}

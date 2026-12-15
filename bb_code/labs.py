@@ -5,7 +5,7 @@ import json
 import os
 from pathlib import Path
 import threading
-from . import providers
+from . import labs_oauth, providers
 from .labs_client import HOSTED, base_url, fetch
 
 _LOCK = threading.RLock()
@@ -27,6 +27,8 @@ def _account(base):
 
 def _token(base):
     hosted = base_url(base) in HOSTED
+    if hosted and (access := labs_oauth.token()):
+        return access
     if hosted and not os.getenv('LABS_API_TOKEN') and os.getenv('LABS_API_KEY'):
         return os.environ['LABS_API_KEY']
     token = providers.credential(_account(base), 'LABS_API_TOKEN')
@@ -50,6 +52,7 @@ def config(root: Path):
         project = data.get('projects', {}).get(str(root.resolve()), {})
         return {'base_url':data['base_url'], 'product_id':project.get('product_id',''),
                 'enabled':project.get('enabled',False), 'workspace':str(root.resolve()),
+                'oauth':labs_oauth.status() if base_url(data['base_url']) in HOSTED else 'unsupported',
                 'credential_available':bool(_token(data['base_url'])),
                 'links':data.get('projects',{})}
 
@@ -113,3 +116,16 @@ def runtime_server(root):
         return {'buildly_labs':{'type':'local','enabled':True,'timeout':25000,
             'command':worker_command('bb_code.labs_mcp'),
             'environment':{'LABS_BASE_URL':data['base_url'],'LABS_API_TOKEN':token,'BUILDLY_PRODUCT_UUID':project.get('product_id','')}}}
+
+
+def oauth(root, payload):
+    with _LOCK:
+        if base_url(_read()['base_url']) not in HOSTED:
+            raise ValueError('Sign in with Buildly is available on hosted Labs only.')
+        if payload.get('action') == 'start':
+            labs_oauth.start()
+        elif payload.get('action') == 'logout':
+            labs_oauth.sign_out()
+        else:
+            raise ValueError('Unknown sign-in action.')
+        return config(root)

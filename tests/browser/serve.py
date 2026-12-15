@@ -21,7 +21,24 @@ from bb_code import labs
 labs_fixtures=runpy.run_path('tests/test_labs.py')
 labs_peer=labs_fixtures['labs_api'].__wrapped__()
 labs_url,_=next(labs_peer)
-monkey.setenv('LABS_API_TOKEN','fixture-token')
+# Exercise the login UI and real callback listener without a hosted account.
+from bb_code import labs_oauth
+from urllib.parse import urlsplit, parse_qs
+import requests, threading, time
+def fake_browser(url):
+    query=parse_qs(urlsplit(url).query)
+    def consent():
+        requests.post(query['redirect_uri'][0], params={'code':'fixture','state':query['state'][0]},
+                      data={'approved':'true'}, timeout=5).raise_for_status()
+    threading.Timer(.25, consent).start()
+    return True
+monkey.setattr(labs_oauth, 'PORT', 0)
+monkey.setattr(labs_oauth.webbrowser, 'open', fake_browser)
+monkey.setattr(labs_oauth, '_exchange', lambda *args: ('fixture-token', time.monotonic()+120))
+monkey.setattr(labs, 'HOSTED', (labs_url,))
+monkey.delenv('LABS_API_TOKEN', raising=False)
+monkey.delenv('LABS_API_KEY', raising=False)
+monkey.setattr(labs, '_token', lambda base: labs_oauth.token())
 labs.save(root,{'base_url':labs_url,'enabled':False})
 from bb_code import repository
 monkey.setattr(repository, "github", lambda *args: [{"number":42,"title":"Fix saving","state":"CLOSED","url":"https://github.com/example/repo/issues/42"}])
