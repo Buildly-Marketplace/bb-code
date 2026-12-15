@@ -43,3 +43,15 @@ def test_symlink_handoff_outside_project_is_not_loaded(tmp_path):
     text, sources = project_context(root, [])
     assert "outside project fact" not in text
     assert not sources
+
+
+def test_reading_run_history_creates_no_files(tmp_path):
+    from bb_code.run_panel import get_run_panel
+
+    panel = get_run_panel(tmp_path / ".bb/runs.json")
+    assert panel.list_runs() == []
+    assert panel.get_run("missing") is None
+    assert list(tmp_path.iterdir()) == []
+
+    run = panel.start_run("task", "local")
+    assert [item["id"] for item in panel.list_runs()] == [run["id"]]
