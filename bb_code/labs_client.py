@@ -12,6 +12,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from urllib.error import HTTPError, URLError
 
+HOSTED = ('https://labs.buildly.io', 'https://productlabs.app')
 MAX_RESPONSE = 2 * 1024 * 1024
 KINDS = {'products', 'features', 'issues', 'punchlist', 'tasks', 'repositories'}
 
@@ -38,8 +39,11 @@ def get_json(base: str, token: str, endpoint: str, params: dict) -> dict:
     """One bounded GET. Never follow redirects with a credential attached."""
     if not token or len(token) > 4096 or any(c in token for c in '\r\n\0'):
         raise ValueError('Add a Labs API token in Labs settings or set LABS_API_TOKEN.')
-    request = Request(base_url(base) + '/api/v1/' + endpoint + '?' + urlencode(params),
-                      headers={'Authorization': 'Bearer ' + token, 'Accept': 'application/json'})
+    origin = base_url(base)
+    headers = {'Authorization': 'Bearer ' + token, 'Accept': 'application/json'}
+    if origin in HOSTED:
+        headers['X-API-Token'] = token
+    request = Request(origin + '/api/v1/' + endpoint + '?' + urlencode(params), headers=headers)
     try:
         with build_opener(NoRedirect()).open(request, timeout=10) as response:
             deadline = time.monotonic() + 10

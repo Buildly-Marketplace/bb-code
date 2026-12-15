@@ -151,3 +151,34 @@ def test_hosted_labs_credential_alias(monkeypatch):
     assert labs._token(custom) == 'private'
     monkeypatch.setenv('LABS_API_TOKEN', 'explicit')
     assert labs._token(hosted) == 'explicit'
+
+
+def test_manager_token_file_only_for_hosted_sites(tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, 'home', lambda: tmp_path)
+    monkeypatch.setattr(providers, 'credential', lambda *args: '')
+    monkeypatch.delenv('LABS_API_KEY', raising=False)
+    token = tmp_path / '.buildly' / 'token'
+    token.parent.mkdir()
+    token.write_text('fixture-token\n')
+    assert labs._token('https://labs.buildly.io') == 'fixture-token'
+    assert labs._token('https://productlabs.app/api/v1') == 'fixture-token'
+    assert not labs._token('https://custom.example')
+    token.write_text('bad\nheader')
+    assert not labs._token('https://productlabs.app')
+
+
+@pytest.mark.parametrize('base,dual', [('https://labs.buildly.io', True),
+                                      ('https://productlabs.app', True),
+                                      ('https://custom.example', False)])
+def test_manager_auth_headers(monkeypatch, base, dual):
+    from io import BytesIO
+
+    class Peer:
+        def open(self, request, timeout):
+            headers = {k.lower(): v for k, v in request.header_items()}
+            assert headers['authorization'] == 'Bearer fixture-token'
+            assert headers.get('x-api-token') == ('fixture-token' if dual else None)
+            return BytesIO(b'{}')
+
+    monkeypatch.setattr(labs_client, 'build_opener', lambda *args: Peer())
+    assert labs_client.get_json(base, 'fixture-token', 'products', {}) == {}

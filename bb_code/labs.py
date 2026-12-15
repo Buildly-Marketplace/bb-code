@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import threading
 from . import providers
-from .labs_client import base_url, fetch
+from .labs_client import HOSTED, base_url, fetch
 
 _LOCK = threading.RLock()
 
@@ -18,21 +18,30 @@ def _read():
         return {'base_url':os.getenv('LABS_BASE_URL', 'https://productlabs.app'), 'projects':{}}
 
 
-_HOSTED = ('https://labs.buildly.io', 'https://productlabs.app')
-
-
 def _account(base):
     # Keep the original Labs Keychain identity when using the new domain.
-    if base_url(base) in _HOSTED:
-        base = _HOSTED[0]
+    if base_url(base) in HOSTED:
+        base = HOSTED[0]
     return 'labs:' + hashlib.sha256(base.encode()).hexdigest()[:24]
 
 
 def _token(base):
-    hosted = base_url(base) in _HOSTED
+    hosted = base_url(base) in HOSTED
     if hosted and not os.getenv('LABS_API_TOKEN') and os.getenv('LABS_API_KEY'):
         return os.environ['LABS_API_KEY']
-    return providers.credential(_account(base), 'LABS_API_TOKEN')
+    token = providers.credential(_account(base), 'LABS_API_TOKEN')
+    if token or not hosted:
+        return token
+    # Match bb-agent-manager's last resort, never a file in the project.
+    path = Path.home() / '.buildly' / 'token'
+    try:
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > 4098:
+            return ''
+        with path.open(encoding='utf-8') as stream:
+            token = stream.read(4099).strip()
+    except (OSError, UnicodeError):
+        return ''
+    return token if len(token) <= 4096 and not any(c.isspace() or c == '\0' for c in token) else ''
 
 
 def config(root: Path):
