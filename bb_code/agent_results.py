@@ -59,3 +59,23 @@ def classify_tools(tools: list[dict[str, Any]], *, inspection: bool = False) -> 
         "verification": ("Unresolved tool/command failures need review." if unresolved else
                          "Recorded operations completed; review the diff and test coverage. Task correctness is not automatically certified."),
     }
+
+
+def unexecuted_calls(text: str) -> bool:
+    """Detect a tool request printed as the entire answer. Never execute its contents."""
+    value = text.strip()
+    if value.startswith(("```json\n", "```\n")) and value.endswith("```"):
+        value = value.split("\n", 1)[1][:-3].strip()
+    if not value.startswith(("[", "{")):
+        return False
+    try:
+        parsed = json.loads(value)
+    except (ValueError, RecursionError):
+        return False
+    calls = parsed if isinstance(parsed, list) else [parsed]
+    return bool(calls) and all(
+        isinstance(call, dict)
+        and call.get("name") in ("bash", "read", "edit", "write", "glob", "grep", "apply_patch")
+        and isinstance(call.get("arguments"), dict)
+        for call in calls
+    )

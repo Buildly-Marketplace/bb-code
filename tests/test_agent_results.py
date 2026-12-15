@@ -50,3 +50,13 @@ def test_repeated_failures_are_not_reported_as_recovered():
     result = classify_tools([command("pytest", 1), command("pytest", 1)])
     assert result["recovered_tool_errors"] == 0
     assert result["historical_tool_errors"] == 2
+
+
+def test_detects_only_standalone_tool_requests():
+    from bb_code.agent_results import unexecuted_calls
+
+    example = '```json\n[{"name":"read","arguments":{"filePath":"calculator.py"}}]\n```'
+    assert unexecuted_calls(example)
+    assert not unexecuted_calls("Tool example " + example)
+    assert not unexecuted_calls('{"name":"read","status":"done"}')
+    assert not unexecuted_calls('[]')

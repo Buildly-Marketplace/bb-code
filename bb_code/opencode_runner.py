@@ -18,7 +18,7 @@ from typing import Any
 
 import requests
 
-from .agent_results import classify_tools
+from .agent_results import classify_tools, unexecuted_calls
 from .project_memory import project_context
 from .review_flow import REVIEW_PERMISSIONS, answer_prompt, configure_review, contradictory_reuse_percentage, incomplete_answer, inspection_context, is_review
 from .subprocess_entry import worker_command
@@ -412,6 +412,15 @@ class OpenCodeRunner:
                             result_text = "The model stopped without a final answer after recovery attempts. The task is incomplete; inspect retained tool results and any partial changes."
                             self._details(run_id, verification="No final answer was produced. Task completion is unverified.")
                             break
+                        if not control["review"] and not tools and unexecuted_calls(final_text):
+                            if self._continue_response(run_id, control, sid, config, "printed_calls"):
+                                control["continued_response"] = response_key
+                                empty_idle = 0
+                                continue
+                            result_status = "needs_review"
+                            result_text = "The model printed tool calls but no operations were run. The task is incomplete."
+                            self._details(run_id, verification=result_text)
+                            break
                         outcome = classify_tools(tools, inspection=control["review"])
                         result_status = outcome.pop("status")
                         self._details(run_id, **outcome)
@@ -480,6 +489,8 @@ class OpenCodeRunner:
 
     def _continue_response(self, run_id: str, control: dict, sid: str, config: dict, reason: str) -> bool:
         attempts = control.get("response_continuations", 0)
+        guidance = ("You printed JSON instead of making tool calls. Nothing ran. Use the runtime's tool interface and wait for approval. "
+                    if reason == "printed_calls" else "")
         if attempts >= 2:
             return False
         with control["api_lock"]:
@@ -488,9 +499,9 @@ class OpenCodeRunner:
             self._request(control, "POST", f"/session/{sid}/prompt_async", json={
                 "agent": "bb-answer" if control["answer_phase"] else "bb-code",
                 "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
-                "parts": [{"type": "text", "text": "Your previous response was interrupted (" + reason + "). Continue the same task from the existing workspace and completed tool results. Do not restart or repeat completed operations. Inspect current state before retrying any interrupted edit. Make only the next small focused edit per tool call, not a full-file rewrite; run relevant tests. Keep explanations brief. If this is an answer-only session, give a concise final answer now without tools."}]})
+                "parts": [{"type": "text", "text": guidance + "Your previous response was interrupted (" + reason + "). Continue the same task from the existing workspace and completed tool results. Do not restart or repeat completed operations. Inspect current state before retrying any interrupted edit. Make only the next small focused edit per tool call, not a full-file rewrite; run relevant tests. Keep explanations brief. If this is an answer-only session, give a concise final answer now without tools."}]})
         control["response_continuations"] = attempts + 1
-        key = {"length": "length_continuations", "stream_timeout": "stream_continuations", "empty_response": "empty_continuations"}[reason]
+        key = {"length": "length_continuations", "stream_timeout": "stream_continuations", "empty_response": "empty_continuations", "printed_calls": "printed_call_continuations"}[reason]
         control[key] = control.get(key, 0) + 1
         self._details(run_id, response_continuations=attempts + 1, **{key: control[key]})
         self.store.update_run(run_id, progress_message="Resuming interrupted model response (" + str(attempts + 1) + "/2)")

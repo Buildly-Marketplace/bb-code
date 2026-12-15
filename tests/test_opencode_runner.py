@@ -79,6 +79,10 @@ class Handler(BaseHTTPRequestHandler):
                 parts=[{"type":"text","text":text}]
                 if state["agent"]!="bb-answer":parts.append({"type":"tool","callID":"missing-path","tool":"read","state":{"status":"error","input":{"filePath":"modern/settings.py"},"error":"Error: File not found: modern/settings.py"}})
                 return self.send(200,[{"info":info,"parts":parts}])
+            if state["task"]=="Implement printed calls":state["printed"]=True
+            if state.get("printed") and state["approved"]:
+                info.update(id="msg_"+str(state["prompts"]),finish="stop",time={"completed":1})
+                return self.send(200,[{"info":info,"parts":[{"type":"text","text":json.dumps([{"name":"bash","arguments":{"command":"pwd"}}])}]}])
             if state.get("length_mode") and state.get("stale"):
                 state["stale"]=False
                 return self.send(200,[{"info":{"id":"msg_"+str(state["prompts"]-1),"role":"assistant","finish":"length","time":{"completed":1}},"parts":[]}])
@@ -499,3 +503,13 @@ def test_output_limit_continuation_is_bounded_and_preserves_changes(runner, repo
     events = [json.loads(line) for line in (Path(result["details"]["worktree"]).parent / "protocol.jsonl").read_text().splitlines()]
     prompts = [e for e in events if e[1].endswith("/prompt_async")]
     assert len(prompts) == count + 1
+
+
+def test_printed_calls_are_not_execution(runner, repo):
+    run = runner.start(repo, "Implement printed calls", AgentSettings())
+    wait_for(runner, run["id"], lambda r: r["details"].get("permissions"))
+    runner.reply(run["id"], "per_edit", "once")
+    result = wait_for(runner, run["id"], lambda r: r["status"] in {"completed", "failed", "needs_review"})
+    assert result["status"] == "needs_review"
+    assert result["details"]["printed_call_continuations"] == 2
+    assert not result["details"]["tools"]
