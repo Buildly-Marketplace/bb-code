@@ -38,7 +38,7 @@ from .opencode_runner import get_runner, close_runner
 from .project_memory import project_context
 from .run_panel import get_run_panel
 
-from .model_router import SUPPORTED_PROVIDERS, create_client
+from .model_router import SUPPORTED_PROVIDERS, create_client, generate_json
 from .planner import create_plan
 from .settings import WORK_MODES
 from .utils import context_path
@@ -535,7 +535,7 @@ def write_workspace_file(root: Path, rel_path: str, content: str) -> dict[str, s
     path = _safe_path(root, rel_path)
     if path.exists() and not path.is_file():
         raise ValueError("Path is not a file")
-    if path.name in SKIP_DIRS or any(part in SKIP_DIRS for part in path.relative_to(root).parts):
+    if path.name in SKIP_DIRS or any(part in SKIP_DIRS for part in path.relative_to(root.resolve()).parts):
         raise ValueError("Refusing to write skipped workspace path")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content, encoding="utf-8")
@@ -1024,6 +1024,7 @@ def list_model_settings(root: Path, payload: dict[str, Any]) -> dict[str, Any]:
 def model_client(settings: AgentSettings) -> OllamaClient | OpenAICompatibleClient:
     if settings.provider == "ollama":
         return OllamaClient(
+            think=settings.think, num_ctx=settings.num_ctx,
             base_url=settings.ollama_url,
             model=settings.model,
             timeout_seconds=settings.timeout_seconds,
@@ -1048,6 +1049,9 @@ def model_client(settings: AgentSettings) -> OllamaClient | OpenAICompatibleClie
 
 def model_client_for_mode(settings: AgentSettings, mode: str):
     if mode not in settings.mode_providers and settings.provider not in settings.providers:
+        if settings.provider == "ollama":
+            config = settings.provider_config_for_mode(mode)
+            settings = settings.with_overrides(think=config.think, timeout_seconds=config.timeout_seconds)
         return model_client(settings)
     return create_client(settings.provider_config_for_mode(mode))
 
@@ -1227,6 +1231,8 @@ Rules:
 - Prefer exact find/replace edits for small changes.
 - For insertions, use "find" as the nearby exact text and "replace" as that same text plus the insertion.
 - If a full file rewrite is truly needed, use "content" with the full replacement file content.
+- Do every part of the request. If it asks for changes in several files (e.g. code and its test),
+  return edits for each of those files — a partial change is a failed change.
 - Keep changes minimal and directly related to the user request. Do not include destructive changes.
 - If the request needs more than about 5 files changed, spans multiple services, or involves an
   architecture/design decision that should be reviewed before touching code, do NOT attempt edits.
@@ -1293,7 +1299,7 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
         status = "unable"
         notes: list[str] = []
         try:
-            edit_response = client.generate(edit_prompt)
+            edit_response = generate_json(client, edit_prompt)
             edits = parse_edit_suggestions(root, edit_response)
             status, notes = parse_edit_status(edit_response)
             if not edits and status not in {"needs_plan", "unable"}:
@@ -1302,7 +1308,7 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
                     "Return JSON only, no markdown, no prose.\n\n"
                     f"Draft response:\n{response}\n"
                 )
-                retry_response = client.generate(retry_prompt)
+                retry_response = generate_json(client, retry_prompt)
                 edits = parse_edit_suggestions(root, retry_response)
                 if edits:
                     status, notes = parse_edit_status(retry_response)
@@ -1399,7 +1405,10 @@ def parse_edit_suggestions(root: Path, raw: str) -> list[dict[str, str]]:
     edits = data.get("edits", [])
     if not isinstance(edits, list):
         return []
-    parsed: list[dict[str, str]] = []
+    # Several edits often target the same file (e.g. a rename touching an import and a
+    # call). Apply them in order on top of each other and return one entry per file —
+    # materializing each against the original made later edits silently undo earlier ones.
+    parsed: dict[str, dict[str, str]] = {}
     for edit in edits:
         if not isinstance(edit, dict):
             continue
@@ -1413,18 +1422,27 @@ def parse_edit_suggestions(root: Path, raw: str) -> list[dict[str, str]]:
             continue
         if not safe_path.exists() or not safe_path.is_file() or not _is_text_file(safe_path):
             continue
-        original = read_text_safely(safe_path, max_chars=200_000)
-        content = _materialize_edit_content(original, edit)
-        if content is None or _looks_like_truncated_replacement(original, content):
+        rel = relative(safe_path, root)
+        previous = parsed.get(rel)
+        original = previous["original"] if previous else read_text_safely(safe_path, max_chars=200_000)
+        current = previous["content"] if previous else original
+        content = _materialize_edit_content(current, edit)
+        if content is None or _looks_like_truncated_replacement(current, content):
             continue
-        entry = {"path": relative(safe_path, root), "summary": summary, "content": content, "original": original}
+        if previous:
+            previous["content"] = content
+            previous["summary"] = f"{previous['summary']}; {summary}"
+            previous.pop("find", None)  # a merged entry is applied by content
+            previous.pop("replace", None)
+            continue
+        entry = {"path": rel, "summary": summary, "content": content, "original": original}
         raw_find = edit.get("find")
         raw_replace = edit.get("replace")
         if isinstance(raw_find, str) and isinstance(raw_replace, str) and raw_find:
             entry["find"] = raw_find
             entry["replace"] = raw_replace
-        parsed.append(entry)
-    return parsed
+        parsed[rel] = entry
+    return list(parsed.values())
 
 
 def parse_edit_status(raw: str) -> tuple[str, list[str]]:
@@ -2465,8 +2483,12 @@ def _url_escape(value: str) -> str:
 
 
 def _safe_path(root: Path, rel_path: str) -> Path:
-    path = (root / rel_path).resolve()
-    if root not in [path, *path.parents]:
+    # Compare fully resolved paths on both sides: resolving only the file made every file
+    # "escape" a workspace reached through a symlink (macOS /var → /private/var, /tmp,
+    # symlinked project folders), so Agent mode silently saw no files at all.
+    real_root = root.resolve()
+    path = (real_root / rel_path).resolve()
+    if real_root not in [path, *path.parents]:
         raise ValueError("Path escapes workspace")
     return path
 

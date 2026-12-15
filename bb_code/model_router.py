@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import re
+
 from dataclasses import dataclass
 import os
 from typing import Any
@@ -11,6 +13,7 @@ from .providers import PROVIDERS, credential
 from . import usage
 
 DEFAULT_OLLAMA_URL = "http://alderaan.home:11434"
+DEFAULT_NUM_CTX = 16384
 DEFAULT_MODEL = "qwen3.5:9b"
 
 
@@ -35,18 +38,26 @@ class OllamaClient:
     base_url: str = DEFAULT_OLLAMA_URL
     model: str = DEFAULT_MODEL
     timeout_seconds: int = 120
+    think: bool = False
+    num_ctx: int = 0  # 0 = the model's own setting if it has one, else DEFAULT_NUM_CTX
 
-    def generate(self, prompt: str) -> str:
+    def generate(self, prompt: str, json_mode: bool = False) -> str:
         self.ensure_model_available()
+        options: dict[str, Any] = {"temperature": 0.2}
+        ctx = self.num_ctx or (None if self._model_num_ctx() else DEFAULT_NUM_CTX)
+        if ctx:
+            options["num_ctx"] = ctx
         payload: dict[str, Any] = {
             "model": self.model,
             "prompt": prompt,
             "stream": False,
-            "options": {
-                "temperature": 0.2,
-                "num_ctx": 8192,
-            },
+            # Thinking models otherwise reason first — many times slower, and with a short
+            # budget they can return an empty answer. Harmless for non-thinking models.
+            "think": self.think,
+            "options": options,
         }
+        if json_mode:
+            payload["format"] = "json"  # constrain output to valid JSON (agent edits)
         try:
             response = requests.post(
                 f"{self.base_url.rstrip('/')}/api/generate",
@@ -80,10 +91,29 @@ class OllamaClient:
 
     def ensure_model_available(self) -> None:
         available = set(self.list_models())
+        if self.model not in available and f"{self.model}:latest" in available:
+            object.__setattr__(self, "model", f"{self.model}:latest")  # `gemma3` = `gemma3:latest`
         if self.model not in available:
             raise ModelNotFoundError(
                 f"Model `{self.model}` is not installed in Ollama."
             )
+
+    def _model_num_ctx(self) -> int:
+        """num_ctx from the model's Modelfile (0 if unset or unknown); cached per client."""
+        cached = getattr(self, "_num_ctx_cache", None)
+        if cached is not None:
+            return cached
+        value = 0
+        try:
+            response = requests.post(f"{self.base_url.rstrip('/')}/api/show",
+                                     json={"model": self.model}, timeout=10)
+            if response.status_code < 400:
+                match = re.search(r"(?m)^num_ctx\s+(\d+)", response.json().get("parameters", ""))
+                value = int(match.group(1)) if match else 0
+        except (requests.RequestException, ValueError):
+            value = 0
+        object.__setattr__(self, "_num_ctx_cache", value)
+        return value
 
     def list_models(self) -> list[str]:
         try:
@@ -256,6 +286,8 @@ class ProviderConfig:
     model: str
     api_key_env_var: str
     timeout_seconds: int = 120
+    think: bool = False
+    num_ctx: int = 0
 
 
 PROVIDER_DEFAULTS: dict[str, dict[str, str]] = {
@@ -277,6 +309,8 @@ def create_client(config: ProviderConfig) -> "OllamaClient | OpenAICompatibleCli
         return OllamaClient(
             base_url=config.base_url or DEFAULT_OLLAMA_URL,
             model=config.model or DEFAULT_MODEL,
+            **({"think": True} if config.think else {}),
+            **({"num_ctx": config.num_ctx} if config.num_ctx else {}),
             timeout_seconds=config.timeout_seconds,
         )
     if config.provider in {"openai", "anthropic"}:
@@ -300,3 +334,10 @@ def create_client(config: ProviderConfig) -> "OllamaClient | OpenAICompatibleCli
             timeout_seconds=config.timeout_seconds,
         )
     raise ModelError(f"Unsupported provider `{config.provider}`.")
+
+
+def generate_json(client: Any, prompt: str) -> str:
+    """Ask for JSON-constrained output when the client supports it (Ollama ``format``)."""
+    if isinstance(client, OllamaClient):
+        return client.generate(prompt, json_mode=True)
+    return client.generate(prompt)

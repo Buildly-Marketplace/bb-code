@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +15,7 @@ SETTINGS_FILE = "settings.json"
 # Work types a mode/command can be assigned its own provider for, at the user's
 # discretion. Anything not present here falls back to the top-level `provider`.
 WORK_MODES: tuple[str, ...] = ("agent", "plan", "debug", "hints")
+THINKING_TIMEOUT_SECONDS = 900
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,15 @@ class AgentSettings:
     api_key_env_var: str = "OPENAI_API_KEY"
     model: str = DEFAULT_MODEL
     timeout_seconds: int = 120
+    # Ollama: let thinking models (qwen3/3.5, gemma4, deepseek-r1) reason before answering.
+    # Off by default — it is many times slower and agent edits don't need it.
+    think: bool = False
+    # Work modes that always think, even when `think` is off: planning benefits from
+    # reasoning and isn't latency-sensitive; Agent/Debug/Hints edits stay fast.
+    think_modes: list[str] = field(default_factory=lambda: ["plan"])
+    # Ollama context window. 0 = automatic: the model's own num_ctx if its Modelfile sets
+    # one (e.g. *-64k models), otherwise 16384.
+    num_ctx: int = 0
     # Optional per-provider overrides (base_url/model/api_key_env_var), keyed by
     # provider name. Only needed for a provider that isn't the default one above,
     # e.g. {"anthropic": {"model": "claude-opus-5"}}.
@@ -63,6 +73,9 @@ class AgentSettings:
             api_key_env_var=str(data.get("api_key_env_var", "OPENAI_API_KEY")),
             model=str(data.get("model", DEFAULT_MODEL)),
             timeout_seconds=timeout,
+            think=data.get("think") is True,
+            think_modes=_parse_think_modes(data.get("think_modes", ["plan"])),
+            num_ctx=_coerce_positive_int(data.get("num_ctx"),default=0),
             buildly_mcp_url=str(data.get("buildly_mcp_url", "")),
             buildly_mcp_local_command=str(data.get("buildly_mcp_local_command", "")),
             agent_mode=str(data.get("agent_mode", "single")).strip().lower(),
@@ -82,6 +95,8 @@ class AgentSettings:
         api_key_env_var: str | None = None,
         model: str | None = None,
         timeout_seconds: int | None = None,
+        think: bool | None = None,
+        num_ctx: int | None = None,
         buildly_mcp_url: str | None = None,
         buildly_mcp_local_command: str | None = None,
         agent_mode: str | None = None,
@@ -98,6 +113,9 @@ class AgentSettings:
             api_key_env_var=api_key_env_var or self.api_key_env_var,
             model=model or self.model,
             timeout_seconds=timeout_seconds or self.timeout_seconds,
+            think=think if think is not None else self.think,
+            think_modes=list(self.think_modes),
+            num_ctx=num_ctx if num_ctx is not None else self.num_ctx,
             buildly_mcp_url=buildly_mcp_url if buildly_mcp_url is not None else self.buildly_mcp_url,
             buildly_mcp_local_command=buildly_mcp_local_command if buildly_mcp_local_command is not None else self.buildly_mcp_local_command,
             agent_mode=agent_mode or self.agent_mode,
@@ -136,10 +154,20 @@ class AgentSettings:
             model=model,
             api_key_env_var=api_key_env_var,
             timeout_seconds=self.timeout_seconds,
+            think=self.think,
+            num_ctx=self.num_ctx,
         )
 
+    def thinks_in(self, mode: str) -> bool:
+        return self.think or mode in self.think_modes
+
     def provider_config_for_mode(self, mode: str) -> ProviderConfig:
-        return self.provider_config(self.provider_for_mode(mode))
+        config = self.provider_config(self.provider_for_mode(mode))
+        if config.provider == "ollama" and self.thinks_in(mode):
+            # Thinking takes minutes, not seconds: give it room to finish.
+            config = replace(config, think=True,
+                             timeout_seconds=max(config.timeout_seconds, THINKING_TIMEOUT_SECONDS))
+        return config
 
 
 def settings_path(repo_root: Path) -> Path:
@@ -198,6 +226,8 @@ def resolve_settings(
         api_key_env_var=os.getenv("BB_CODE_API_KEY_ENV_VAR"),
         model=model or os.getenv("BB_CODE_MODEL"),
         timeout_seconds=timeout_seconds or _env_int("BB_CODE_TIMEOUT_SECONDS"),
+        think=_env_bool("BB_CODE_THINK"),
+        num_ctx=_env_int("BB_CODE_NUM_CTX"),
     )
 
 
@@ -233,3 +263,16 @@ def _coerce_positive_int(value: Any, *, default: int) -> int:
     except (TypeError, ValueError):
         return default
     return parsed if parsed > 0 else default
+
+
+def _env_bool(name: str) -> bool | None:
+    raw = os.getenv(name)
+    if raw is None or raw == "":
+        return None
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _parse_think_modes(raw: Any) -> list[str]:
+    if not isinstance(raw, list):
+        return ["plan"]
+    return [str(mode) for mode in raw if str(mode) in WORK_MODES]

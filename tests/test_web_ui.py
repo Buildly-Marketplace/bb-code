@@ -759,3 +759,46 @@ def test_chat_with_model_escalation_skipped_when_mode_already_uses_strong_provid
     assert "claude" not in content_lower
     assert "chatgpt" not in content_lower
     assert "narrow the request" in content_lower
+
+
+def test_workspace_reached_through_symlink_is_readable(tmp_path):
+    """Regression: files in a workspace whose path goes through a symlink (macOS /var,
+    /tmp, symlinked project folders) were all rejected as 'escaping' the workspace."""
+    from bb_code.web_ui import _safe_path, build_edit_suggestion_prompt, read_workspace_file
+
+    real = tmp_path / "real"
+    (real / "pkg").mkdir(parents=True)
+    (real / "pkg" / "mod.py").write_text("def calc_total():\n    return 1\n")
+    link = tmp_path / "link"
+    link.symlink_to(real, target_is_directory=True)
+
+    data = read_workspace_file(link, "pkg/mod.py")
+    assert data["path"] == "pkg/mod.py" and "calc_total" in data["content"]
+    assert "def calc_total" in build_edit_suggestion_prompt(link, "rename", ["pkg/mod.py"])
+    import pytest
+
+    with pytest.raises(ValueError):
+        _safe_path(link, "../outside.txt")
+    from bb_code.web_ui import write_workspace_file
+
+    assert write_workspace_file(link, "pkg/mod.py", "x = 1\n")["path"] == "pkg/mod.py"
+    assert (real / "pkg" / "mod.py").read_text() == "x = 1\n"
+
+
+def test_multiple_edits_to_one_file_are_chained_not_clobbered(tmp_path):
+    import json
+
+    from bb_code.web_ui import parse_edit_suggestions
+
+    (tmp_path / "cart.py").write_text("from shop.pricing import calc_total\n\nx = calc_total(items)\n")
+    raw = json.dumps({"status": "applied", "edits": [
+        {"path": "cart.py", "summary": "import", "find": "import calc_total",
+         "replace": "import compute_total"},
+        {"path": "cart.py", "summary": "call", "find": "x = calc_total(items)",
+         "replace": "x = compute_total(items)"},
+    ]})
+    edits = parse_edit_suggestions(tmp_path, raw)
+    assert len(edits) == 1
+    assert edits[0]["content"] == "from shop.pricing import compute_total\n\nx = compute_total(items)\n"
+    assert edits[0]["summary"] == "import; call"
+    assert edits[0]["original"].startswith("from shop.pricing import calc_total")
