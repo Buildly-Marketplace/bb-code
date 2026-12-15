@@ -19,11 +19,15 @@ GIT_SHA=f0b0bf89264b9bd2e1c640363e7529643989da76281600473c50745cd34a607f
 GIT_SRC="$BUILD/macos-downloads/git-$GIT_VERSION"
 SIGN_ID=${MACOS_SIGN_ID:--}
 mkdir -p "$BUILD/macos-downloads" "$OUT"
-if [ ! -x "$VENV/bin/pyinstaller" ]; then
-    "$PYTHON_BIN" -m venv "$VENV"
-    "$VENV/bin/pip" install 'pyinstaller==6.22.3'
+# A moved checkout can leave executable entry points with a broken Python symlink.
+if [ -d "$VENV" ] && [ ! -x "$VENV/bin/python" ]; then
+    mv "$VENV" "$(mktemp -d "$BUILD/previous-venv.XXXXXXXX")/venv"
 fi
-"$VENV/bin/pip" install "$ROOT"
+if ! "$VENV/bin/python" -m PyInstaller --version >/dev/null 2>&1; then
+    "$PYTHON_BIN" -m venv "$VENV"
+    "$VENV/bin/python" -m pip install 'pyinstaller==6.22.3'
+fi
+"$VENV/bin/python" -m pip install "$ROOT"
 if [ ! -f "$GIT_SRC.tar.xz" ]; then
     curl --fail --location "https://www.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz" -o "$GIT_SRC.tar.xz"
 fi
@@ -37,7 +41,7 @@ touch "$GIT_SRC/.bb-macos13-c-build"
 fi
 npm install --prefix "$BUILD/macos-runtime" --ignore-scripts --no-audit --no-fund "opencode-ai@1.2.27"
 swift build --package-path macos -c release
-"$VENV/bin/pyinstaller" --noconfirm --clean --onedir --name buildly-code-backend --paths "$ROOT" --collect-all bb_code --hidden-import keyring.backends.macOS --hidden-import bb_code.desktop --hidden-import bb_code.labs_mcp --hidden-import bb_code.model_prepare --hidden-import bb_code.process_guard --distpath "$BUILD/macos-frozen" --workpath "$BUILD/macos-pyinstaller" --specpath "$BUILD" macos/backend_entry.py > "$BUILD/macos-freeze.log" 2>&1
+"$VENV/bin/python" -m PyInstaller --noconfirm --clean --onedir --name buildly-code-backend --paths "$ROOT" --collect-all bb_code --hidden-import keyring.backends.macOS --hidden-import bb_code.desktop --hidden-import bb_code.labs_mcp --hidden-import bb_code.model_prepare --hidden-import bb_code.process_guard --distpath "$BUILD/macos-frozen" --workpath "$BUILD/macos-pyinstaller" --specpath "$BUILD" macos/backend_entry.py > "$BUILD/macos-freeze.log" 2>&1
 # OUT is an owned build-artifact directory, never a source or installed application.
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$RES/tools" "$RES/git-templates" "$RES/licenses"

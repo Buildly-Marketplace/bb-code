@@ -17,7 +17,7 @@ The first installation of 0.5.0 is manual; previous versions do not contain this
 
 ## Feed and download checks
 
-The fixed public feed is `https://api.github.com/repos/Buildly-Marketplace/bb-code/releases/latest`. No GitHub token is required or transmitted. The repository name is defined in `ReleaseUpdate.repository`; a deliberate fork must change it in source and rebuild.
+The fixed public feed is `https://api.github.com/repos/Buildly-Marketplace/bcode/releases/latest`. No GitHub token is required or transmitted. The repository name is defined in `ReleaseUpdate.repository`; a deliberate fork must change it in source and rebuild.
 
 A release tag must be `vMAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH`, with no prerelease/build suffix. Expected assets:
 
@@ -67,3 +67,7 @@ The build script derives filenames, package receipts, and installer titles from 
 At implementation time the public repository was reachable (HTTP 200), but `/releases/latest` returned HTTP 404: there was no published stable release. This code and workflow have not been pushed or executed on GitHub by this task. Production signing/notarization and a real published-release upgrade remain rollout checks after the secrets and first release are configured.
 
 References: [GitHub release API](https://docs.github.com/en/rest/releases/releases#get-the-latest-release), [GitHub-hosted Mac runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners).
+
+### Upgrading from 0.8.0
+
+Install 0.8.1 manually once. Older clients require the former repository path in asset URLs. A redirect to the new feed cannot change that check. Keep the release in draft until signed and notarized installers for both architectures are available.

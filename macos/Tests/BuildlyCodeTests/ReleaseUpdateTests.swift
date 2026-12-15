@@ -10,6 +10,22 @@ final class ReleaseUpdateTests: XCTestCase {
         if checksum { assets.append(GitHubAsset(name: name + ".sha256", browser_download_url: assets[0].browser_download_url + ".sha256", size: 100, digest: nil, state: "uploaded")) }
         return GitHubRelease(tag_name: tag, body: "Changes", draft: false, prerelease: false, assets: assets)
     }
+    func testCanonicalFeed() throws {
+        let expectedURL = "https://api.github.com/repos/Buildly-Marketplace/bcode/releases/latest"
+        let release = release(tag: "v0.8.1", arch: "arm64")
+        let currentVersion = "0.8.0"
+        let arch = "arm64"
+
+        let selectedVersion = try ReleaseUpdate.select(release, current: currentVersion, arch: arch)?.version.string
+
+        XCTAssertEqual(ReleaseUpdate.apiURL.absoluteString, expectedURL)
+        XCTAssertEqual(selectedVersion, "0.8.1")
+        let name = "buildly-code-0.8.1-arm64.pkg"
+        XCTAssertFalse(ReleaseUpdate.validAssetURL(
+            "https://github.com/Buildly-Marketplace/bb-code/releases/download/v0.8.1/\(name)",
+            tag: "v0.8.1", name: name))
+    }
+
     func testNumericVersionsNoDowngradeOrPrerelease() throws {
         XCTAssertTrue(ReleaseVersion("0.10.0")! > ReleaseVersion("0.9.0")!)
         for invalid in ["0.5", "0.5.0-beta", "0.5.0+build", "01.5.0", "0.5.-1", "0.5.0/evil", "999999999999999999999.0.0"] { XCTAssertNil(ReleaseVersion(invalid)) }
