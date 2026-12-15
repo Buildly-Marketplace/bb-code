@@ -29,7 +29,7 @@ struct GitHubRelease: Decodable {
     let assets: [GitHubAsset]
 }
 struct ReleaseUpdate {
-    static let repository = "Buildly-Marketplace/bb-code"
+    static let repository = "Buildly-Marketplace/bcode"
     static let apiURL = URL(string: "https://api.github.com/repos/\(repository)/releases/latest")!
     static let maximumSize: Int64 = 512 * 1024 * 1024
     let version: ReleaseVersion

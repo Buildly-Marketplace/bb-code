@@ -67,4 +67,4 @@ The installer also installs `/usr/local/bin/bcode`. `bcode /path/to/project` sen
 
 ## Release updates
 
-The native app's **Check for Updates…** menu checks `Buildly-Marketplace/bb-code` releases. Checks and downloads default to automatic, with six-hour checks while the app is open. Verified packages are cached; installation is user-confirmed and blocked by active runs or unsaved edits. See [release-updates.md](../devdocs/guides/release-updates.md) for release asset naming, signing secrets, workflow setup, and tests.
+The native app's **Check for Updates…** menu checks `Buildly-Marketplace/bcode` releases. Checks and downloads default to automatic, with six-hour checks while the app is open. Verified packages are cached; installation is user-confirmed and blocked by active runs or unsaved edits. See [release-updates.md](../devdocs/guides/release-updates.md) for release asset naming, signing secrets, workflow setup, and tests.

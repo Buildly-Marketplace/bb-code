@@ -17,7 +17,7 @@ The first installation of 0.5.0 is manual; previous versions do not contain this
 
 ## Feed and download checks
 
-The fixed public feed is `https://api.github.com/repos/Buildly-Marketplace/bb-code/releases/latest`. No GitHub token is required or transmitted. The repository name is defined in `ReleaseUpdate.repository`; a deliberate fork must change it in source and rebuild.
+The fixed public feed is `https://api.github.com/repos/Buildly-Marketplace/bcode/releases/latest`. No GitHub token is required or transmitted. The repository name is defined in `ReleaseUpdate.repository`; a deliberate fork must change it in source and rebuild.
 
 A release tag must be `vMAJOR.MINOR.PATCH` or `MAJOR.MINOR.PATCH`, with no prerelease/build suffix. Expected assets:
 
