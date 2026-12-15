@@ -18,8 +18,21 @@ def _read():
         return {'base_url':os.getenv('LABS_BASE_URL', 'https://productlabs.app'), 'projects':{}}
 
 
+_HOSTED = ('https://labs.buildly.io', 'https://productlabs.app')
+
+
 def _account(base):
+    # Keep the original Labs Keychain identity when using the new domain.
+    if base_url(base) in _HOSTED:
+        base = _HOSTED[0]
     return 'labs:' + hashlib.sha256(base.encode()).hexdigest()[:24]
+
+
+def _token(base):
+    hosted = base_url(base) in _HOSTED
+    if hosted and not os.getenv('LABS_API_TOKEN') and os.getenv('LABS_API_KEY'):
+        return os.environ['LABS_API_KEY']
+    return providers.credential(_account(base), 'LABS_API_TOKEN')
 
 
 def config(root: Path):
@@ -28,7 +41,7 @@ def config(root: Path):
         project = data.get('projects', {}).get(str(root.resolve()), {})
         return {'base_url':data['base_url'], 'product_id':project.get('product_id',''),
                 'enabled':project.get('enabled',False), 'workspace':str(root.resolve()),
-                'credential_available':bool(providers.credential(_account(data['base_url']), 'LABS_API_TOKEN')),
+                'credential_available':bool(_token(data['base_url'])),
                 'links':data.get('projects',{})}
 
 
@@ -75,7 +88,7 @@ def key(root, payload):
 def browse(root, payload):
     with _LOCK:
         data = _read();base = data['base_url']
-        token = providers.credential(_account(base),'LABS_API_TOKEN')
+        token = _token(base)
         product = payload.get('product_id',data.get('projects',{}).get(str(root.resolve()),{}).get('product_id',''))
     return fetch(base,token,payload.get('kind','products'),product,payload.get('limit',25),payload.get('offset',0))
 
@@ -85,7 +98,7 @@ def runtime_server(root):
     with _LOCK:
         data = _read();project = data.get('projects',{}).get(str(root.resolve()),{})
         if not project.get('enabled'): return {}
-        token = providers.credential(_account(data['base_url']),'LABS_API_TOKEN')
+        token = _token(data['base_url'])
         if not token: raise ValueError('Add a Labs token, or disable Labs MCP for this project.')
         from .subprocess_entry import worker_command
         return {'buildly_labs':{'type':'local','enabled':True,'timeout':25000,

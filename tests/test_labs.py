@@ -134,3 +134,20 @@ def test_real_opencode_discovers_labs_tools(tmp_path):
     mcp_connections.save(tmp_path,{'id':'labstest','name':'Labs fixture','type':'local',
         'command':[sys.executable,'-m','bb_code.labs_mcp']})
     assert mcp_connections.probe(tmp_path,'labstest')['connected']
+
+
+def test_hosted_labs_credential_alias(monkeypatch):
+    monkeypatch.delenv('LABS_API_TOKEN', raising=False)
+    monkeypatch.delenv('LABS_API_KEY', raising=False)
+    legacy = 'https://labs.buildly.io'
+    hosted = 'https://productlabs.app/api/v1'
+    custom = 'https://productlabs.app.example.org'
+    monkeypatch.setattr(providers, '_SESSION_KEYS', {
+        labs._account(legacy): 'existing', labs._account(custom): 'private'})
+    assert labs._token(hosted) == 'existing'
+    assert labs._token(custom) == 'private'
+    monkeypatch.setenv('LABS_API_KEY', 'alias')
+    assert labs._token(hosted) == labs._token(legacy) == 'alias'
+    assert labs._token(custom) == 'private'
+    monkeypatch.setenv('LABS_API_TOKEN', 'explicit')
+    assert labs._token(hosted) == 'explicit'
