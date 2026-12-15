@@ -6,12 +6,13 @@ from pathlib import Path
 
 import typer
 
-from . import delegation
+from . import delegation, work_items
 from . import repository as repo
 from .settings import resolve_settings
 
 repo_app = typer.Typer(
-    no_args_is_help=True, help="Manage the current GitHub repository."
+    no_args_is_help=True,
+    help="Browse ProductLabs issues and optional GitHub developer tools.",
 )
 
 
@@ -105,3 +106,18 @@ def solve(
 def publish(candidate: Path, send: bool = False, comment: bool = False):
     """Preview all commits, or push and create a draft with --send."""
     show(repo.publish(candidate, send, comment))
+
+
+@repo_app.command()
+def issues(source: str = "productlabs", offset: int = 0, compare: bool = False):
+    """Read the linked backlog. --source github or --compare explicitly contacts GitHub."""
+    if compare and source != "productlabs":
+        raise typer.BadParameter("Compare from ProductLabs only.")
+    try:
+        show(
+            work_items.compare_github(Path.cwd(), offset)
+            if compare
+            else work_items.list_issues(Path.cwd(), offset, source)
+        )
+    except (ValueError, OSError) as exc:
+        raise typer.BadParameter(str(exc)) from exc

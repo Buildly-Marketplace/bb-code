@@ -25,7 +25,7 @@ def labs_api():
                       {'uuid':'p2','name':'Other product'}]
             elif parsed.path.endswith('/backlog'):
                 data=[{'uuid':'f1','type':'feature','title':'Add <script>bad()</script> export','description':'Export rows'},
-                      {'uuid':'i1','type':'issue','title':'Fix saving'}]
+                      {'uuid':'i1','type':'issue','title':'Fix saving','github_issue_url':'https://github.com/example/repo/issues/42'}]
             elif parsed.path.endswith('/punchlist'): data=[{'id':'pl1','product_uuid':'p1','title':'Fix toolbar'}]
             else: data=[{'uuid':'t1','title':'Prepare launch'}]
             body=json.dumps({'data':data,'meta':{'has_more':True,'total':50}}).encode()
@@ -43,7 +43,7 @@ def test_labs_api_read_only_page_filter_and_repo_links(labs_api):
     features=labs_client.fetch(base,'fixture-token','features','p1',25,25)
     assert [x['id'] for x in features['items']]==['f1']
     assert features['next_offset']==50 and features['filtered_page']
-    assert calls[-1][1]=={'limit':['25'],'offset':['25'],'product_id':['p1']}
+    assert calls[-1][1]=={'limit':['25'],'offset':['25'],'product_id':['p1'],'product_uuid':['p1']}
     assert labs_client.fetch(base,'fixture-token','issues','p1')['items'][0]['id']=='i1'
     assert labs_client.fetch(base,'fixture-token','punchlist','p1')['items'][0]['id']=='pl1'
     assert labs_client.fetch(base,'fixture-token','tasks','p1')['items'][0]['id']=='t1'

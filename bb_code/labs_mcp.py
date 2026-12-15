@@ -28,7 +28,7 @@ def call(name: str, args: dict):
     kind = {'labs_products':'products','labs_repositories':'repositories'}.get(name,args.get('kind'))
     if name=='labs_work_items' and kind not in {'features','issues','punchlist','tasks'}:
         raise ValueError('Choose features, issues, punchlist, or tasks.')
-    return fetch(os.getenv('LABS_BASE_URL','https://labs.buildly.io'),os.getenv('LABS_API_TOKEN',''),kind,
+    return fetch(os.getenv('LABS_BASE_URL','https://productlabs.app'),os.getenv('LABS_API_TOKEN',''),kind,
                  args.get('product_id',os.getenv('BUILDLY_PRODUCT_UUID','')),args.get('limit',25),args.get('offset',0))
 
 

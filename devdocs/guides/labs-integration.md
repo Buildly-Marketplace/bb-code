@@ -1,11 +1,11 @@
-# Buildly Labs lite integration
+# ProductLabs integration
 
 Buildly Code includes a purpose-built, read-only Labs adapter instead of embedding a full bb-agent-manager fork. It reuses the upstream API contract, not its model routing, memory/workflow automation, or server deployment stack. Existing generic Buildly MCP connections remain available.
 
 ## Configuration
 
-1. Open **Labs** or **MCP Connections → Buildly Labs · built-in local MCP**.
-2. Set the Labs HTTPS URL (default `https://labs.buildly.io`). HTTP is accepted only for loopback development fixtures. `/api` and `/api/v1` suffixes are normalized.
+1. Open **ProductLabs** or **MCP Connections → Buildly Labs · built-in local MCP**.
+2. Set the Labs HTTPS URL (default `https://productlabs.app`). HTTP is accepted only for loopback development fixtures. `/api` and `/api/v1` suffixes are normalized.
 3. Create a token in Labs Settings → API keys with `read:products` and `read:backlog`. Save it in Keychain or the backend session. `LABS_API_TOKEN` overrides stored tokens. Tokens are bound to the configured server URL. No token values are returned to the browser after saving.
 4. Fetch Products & repos, select a product, and link it to the current folder. Use the existing project picker for another local checkout. A product can link to multiple folders; its product cards can open those saved folders.
 5. Browse work items and select **Add to agent prompt**. This composes a task; it does not start execution. Choose the desired model before sending.
@@ -49,3 +49,11 @@ For other MCP clients, use `bcode-labs-mcp` after installing the Python package,
 - Full Python and browser regression suites cover the existing IDE and approval flows.
 
 Release verification for 0.4.0: 148 Python tests passed, one unrelated opt-in test skipped; all four browser suites passed. Extracted installer signature, bundled backend/assets, owner-disconnect shutdown, and the frozen Labs worker fixture request passed. Production Labs authentication was not exercised because no Labs credential was configured.
+
+## ProductLabs and optional GitHub comparison
+
+ProductLabs owns issue state. Refresh uses the product-linked bearer-token backlog API. ProductLabs installations may use either product_id or product_uuid, so both query fields carry the same ID. Rows explicitly identifying another product are discarded. A missing link or failed request never triggers a GitHub fallback.
+
+Use Developer tools in the ProductLabs dialog to compare the current linked product with the folder's GitHub origin. The comparison reads the current backlog page and 25 recent GitHub issues. Only the github_issue_url field on the record or in metadata determines a match. Text in issue descriptions never selects a repository. This is a review aid, not a write operation.
+
+Before enabling write synchronization, verify the ProductLabs deployment's issue mapping and permissions. Its product-key write API uses different credentials from the read-only team token. Keep sync server-side, store stable external IDs and require preview and confirmation for publication. Test idempotent retries and conflicting edits before enabling writes.

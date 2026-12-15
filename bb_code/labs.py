@@ -15,7 +15,7 @@ def _read():
     try:
         return json.loads((providers.data_directory() / 'labs.json').read_text())
     except (OSError, ValueError):
-        return {'base_url':os.getenv('LABS_BASE_URL', 'https://labs.buildly.io'), 'projects':{}}
+        return {'base_url':os.getenv('LABS_BASE_URL', 'https://productlabs.app'), 'projects':{}}
 
 
 def _account(base):

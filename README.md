@@ -363,9 +363,21 @@ Remote servers support bearer tokens from an environment variable or macOS Keych
 Validation: `BB_TEST_MCP_RUNTIME=1 python -m pytest -q tests/test_project_library_mcp.py` exercises actual pinned-runtime stdio and HTTP handshakes. `python macos/scripts/smoke-mcp.py` uses a deterministic local model fixture to verify tool approval; add `--live` to use Alderaan.
 
 
-### Buildly Labs (optional, lightweight)
+### ProductLabs work queue (0.9.0 development)
 
-Open **Labs** in the activity bar (also available from MCP Connections). Save the Labs URL, then add an API token with `read:products` and `read:backlog` scopes. Tokens use macOS Keychain, this backend session, or `LABS_API_TOKEN`; they are never included in tool arguments or project settings.
+Manage issues, priorities and status in [ProductLabs](https://productlabs.app). Link the folder to a product once, then select **Refresh issues**. Use **Manage in ProductLabs** to open the board and confirm the selected product before editing. GitHub is optional. Existing saved server URLs and folder links are preserved.
+
+```sh
+bcode . --cli -- repo issues
+bcode . --cli -- repo issues --offset 25
+bcode . --cli -- repo issues --compare
+bcode . --cli -- repo issues --source github
+```
+
+The first two commands use only ProductLabs. The last two explicitly use the developer's authenticated GitHub CLI. Comparison reads one ProductLabs page and up to 25 recent open or closed GitHub issues for the repository. It matches only explicit GitHub issue URLs. An unmatched issue may be on a different page. No records are created, closed or updated by comparison. The separate GitHub repository manager commands remain available for developer workflows.
+
+
+Open **ProductLabs** in the activity bar (also available from MCP Connections). Save the Labs URL, then add an API token with `read:products` and `read:backlog` scopes. Tokens use macOS Keychain, this backend session, or `LABS_API_TOKEN`; they are never included in tool arguments or project settings.
 
 Choose **Products & repos**, select a product, and browse **Features**, **Issues**, **Punchlist**, or **Tasks**. **Link to this folder** remembers its local checkout; **Open [folder]** opens a previously linked checkout. Repository links come from Labs product metadata; this version does not clone repositories automatically. **Add to agent prompt** inserts one selected item for review before starting an agent. Labs data stays out of cloud model requests unless you select a cloud model and send it as context.
 

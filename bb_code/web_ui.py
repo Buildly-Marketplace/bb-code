@@ -2229,6 +2229,13 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(labs.save(root, payload))
                 elif parsed.path == "/api/labs/key":
                     self._send_json(labs.key(root, payload))
+                elif parsed.path == "/api/labs/compare":
+                    from .work_items import compare_github
+                    if not payload.get("product_id") or payload["product_id"] != labs.config(root)["product_id"]:
+                        raise ValueError("Link the selected product to this folder before comparing.")
+                    if payload.get("workspace") != str(root.resolve()):
+                        raise ValueError("Workspace changed. Reopen ProductLabs.")
+                    self._send_json(compare_github(root, payload.get("offset", 0)))
                 elif parsed.path == "/api/labs/browse":
                     self._send_json(labs.browse(root, payload))
                 elif parsed.path == "/api/mcp/save":

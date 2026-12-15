@@ -30,16 +30,19 @@ jobs:
         run: |
           npm install --prefix /tmp/browser playwright
           /tmp/browser/node_modules/.bin/playwright install --with-deps chromium
-          python tests/browser/serve.py > /tmp/browser-fixture.log 2>&1 &
-          fixture_pid=$!
-          trap 'kill "$fixture_pid"' EXIT
-          for attempt in $(seq 1 30); do
-            curl --fail --silent http://127.0.0.1:18799/ >/dev/null && break
-            sleep 1
+          export PLAYWRIGHT_MODULE=/tmp/browser/node_modules/playwright
+          for suite in agent ide projects chat labs; do
+            (
+              python tests/browser/serve.py >"/tmp/browser-$suite.log" 2>&1 &
+              fixture_pid=$!
+              trap 'kill "$fixture_pid" 2>/dev/null || true; wait "$fixture_pid" || true' EXIT
+              for attempt in $(seq 1 30); do
+                curl --fail --silent http://127.0.0.1:18799/ >/dev/null && break
+                sleep 1
+              done
+              node "tests/browser/$suite.cjs"
+            )
           done
-          PLAYWRIGHT_MODULE=/tmp/browser/node_modules/playwright node tests/browser/agent.cjs
-          PLAYWRIGHT_MODULE=/tmp/browser/node_modules/playwright node tests/browser/ide.cjs
-          PLAYWRIGHT_MODULE=/tmp/browser/node_modules/playwright node tests/browser/projects.cjs
   container:
     runs-on: ubuntu-latest
     steps:

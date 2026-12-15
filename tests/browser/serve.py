@@ -23,6 +23,8 @@ labs_peer=labs_fixtures['labs_api'].__wrapped__()
 labs_url,_=next(labs_peer)
 monkey.setenv('LABS_API_TOKEN','fixture-token')
 labs.save(root,{'base_url':labs_url,'enabled':False})
+from bb_code import repository
+monkey.setattr(repository, "github", lambda *args: [{"number":42,"title":"Fix saving","state":"CLOSED","url":"https://github.com/example/repo/issues/42"}])
 from bb_code.run_panel import get_run_panel
 get_run_panel(root / '.bb/runs.json').start_run('Legacy bookkeeping task', 'local')
 class AdviceClient:

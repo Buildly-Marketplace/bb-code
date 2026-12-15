@@ -6,6 +6,7 @@ public_api.py. No background jobs, model calls, disk cache, or sync database.
 from __future__ import annotations
 
 import json
+import re
 import time
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, build_opener, HTTPRedirectHandler
@@ -97,6 +98,28 @@ def repositories(product: dict) -> list[str]:
     return sorted(set(urls))
 
 
+def github_issue_link(item: dict) -> str | None:
+    url = item.get("github_issue_url")
+    if is_valid_github_issue_url(url):
+        return url
+    metadata = item.get("metadata")
+    if isinstance(metadata, str):
+        try:
+            metadata = json.loads(metadata)
+        except ValueError:
+            return None
+    if isinstance(metadata, dict):
+        url = metadata.get("github_issue_url")
+        if is_valid_github_issue_url(url):
+            return url
+    return None
+
+
+def is_valid_github_issue_url(url: str) -> bool:
+    return isinstance(url, str) and bool(re.fullmatch(
+        r"https://github\.com/[a-zA-Z0-9][a-zA-Z0-9-]*/(?!\.{1,2}/)[a-zA-Z0-9_.-]+/issues/[1-9][0-9]*", url))
+
+
 def fetch(base: str, token: str, kind: str, product_id: str = '', limit: int = 25, offset: int = 0) -> dict:
     """Fetch one page; filtered backlog pages retain the upstream next offset."""
     if kind not in KINDS:
@@ -112,6 +135,9 @@ def fetch(base: str, token: str, kind: str, product_id: str = '', limit: int = 2
     endpoint = 'products' if kind in {'products', 'repositories'} else 'backlog' if kind in {'features', 'issues'} else kind
     params = {'limit': limit, 'offset': offset}
     if product_id and endpoint != 'products': params['product_id'] = product_id
+    # ProductLabs' OAuth wrapper accepts product_uuid and the team API uses product_id.
+    if product_id and endpoint == 'backlog':
+        params['product_uuid'] = product_id
     payload = get_json(base, token, endpoint, params)
     source = items(payload)[:limit]
     meta = payload.get('meta', {}) if isinstance(payload, dict) else {}
@@ -119,7 +145,10 @@ def fetch(base: str, token: str, kind: str, product_id: str = '', limit: int = 2
     more = bool(meta.get('has_more', len(source) == limit))
     rows = []
     for item in source:
-        item_kind = str(item.get('type') or item.get('item_type') or '').lower()
+        item_kind = str(item.get('item_type') or item.get('type') or '').lower()
+        if kind not in {'products', 'repositories'} and any(
+                item.get(key) and str(item[key]) != product_id for key in ('product_id', 'product_uuid')):
+            continue
         if kind == 'features' and item_kind not in {'feature', 'epic'}: continue
         if kind == 'issues' and item_kind not in {'issue', 'bug'}: continue
         identifier = text(item.get('uuid') or item.get('id') or item.get('issue_uuid') or item.get('feature_uuid') or item.get('task_uuid') or item.get('punchlist_uuid') or (item.get('product_uuid') if kind in {'products', 'repositories'} else ''), 200)
@@ -128,6 +157,8 @@ def fetch(base: str, token: str, kind: str, product_id: str = '', limit: int = 2
                'description':text(item.get('description') or item.get('summary')), 'status':text(item.get('status'),100),
                'type':item_kind or kind, 'product_id':text(item.get('product_uuid') or item.get('product_id') or product_id,200)}
         if kind in {'products', 'repositories'}: row['repositories'] = repositories(item)
+        if kind == 'issues' and (link := github_issue_link(item)):
+            row['github_issue_url'] = link
         rows.append(row)
     return {'items':rows, 'kind':kind, 'offset':offset, 'next_offset':offset + limit if more else None,
             'has_more':more, 'filtered_page':kind in {'features','issues'},
