@@ -27,6 +27,7 @@ from urllib.parse import parse_qs, urlparse
 
 from .diagnostics import SelfDiagnosticEngine
 from .subprocess_entry import project_python
+from . import task_chats
 from . import workspace as ide_workspace
 from . import providers, usage, project_library, mcp_connections, labs
 from .model_router import ModelError, OllamaClient, OpenAICompatibleClient, AnthropicClient
@@ -1264,6 +1265,8 @@ def start_agent_run(root: Path, payload: dict[str, Any], settings_root: Path | N
             api_base_url=config.base_url if config.provider != "ollama" else "",
             ollama_url=config.base_url if config.provider == "ollama" else settings.ollama_url,
             api_key_env_var=config.api_key_env_var)
+    if payload.get("thread"):
+        return get_runner(settings_root).start(root, task, settings, thread_id=payload["thread"])
     return get_runner(settings_root).start(root, task, settings)
 
 
@@ -1281,7 +1284,11 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
     candidate_files = select_candidate_files(root, message, open_files) if mode == "agent" else open_files
 
     prompt = build_agent_prompt(root, message, mode, candidate_files)
-    continuity, _ = project_context(root, get_run_panel((settings_root or root) / ".bb/runs.json").list_runs())
+    key = payload.get("thread", "")
+    history = get_run_panel((settings_root or root) / ".bb/runs.json").list_runs()
+    continuity, _ = project_context(root, [r for r in history if (r.get("details") or {}).get("thread_id", "") == key])
+    if key:
+        continuity += task_chats.context(root, key)
     prompt += "\n" + continuity
     try:
         token = usage.CONTEXT.set({'workspace':str(root),'source':mode})
@@ -2081,6 +2088,31 @@ def _collect_keyword_hits(paths: list[Path], keywords: set[str]) -> list[dict[st
     return hits
 
 
+_extra_windows: dict[int, tuple[WorkspaceSession, ThreadingHTTPServer]] = {}
+_window_lock = threading.Lock()
+
+
+def open_project_window(root: Path) -> None:
+    """One independent loopback workspace per project for this backend lifetime."""
+    if getattr(sys, "frozen", False) and sys.platform=="darwin":
+        app = next(parent for parent in Path(sys.executable).resolve().parents if parent.suffix==".app")
+        subprocess.run(["/usr/bin/open","-n",str(app),"--args","--workspace",str(root)],check=True)
+        return
+    with _window_lock:
+        existing = next((server for child,server in _extra_windows.values() if child.root==root),None)
+        if existing is None:
+            if len(_extra_windows) >= 10:
+                raise ValueError("Close and restart bcode before opening more windows")
+            child = WorkspaceSession(root)
+            child._root = child._base_root = root
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(child))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            _extra_windows[server.server_port] = child, server
+            existing = server
+        port = existing.server_port
+    webbrowser.open_new(f"http://127.0.0.1:{port}/")
+
+
 def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
     from .staged_ui import StagedPanel
     staged_panel = StagedPanel()
@@ -2221,8 +2253,31 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(list_model_settings(session.settings_root, payload))
                 elif parsed.path == "/api/staged":
                     self._send_json(staged_panel.handle(root, payload, resolve_settings(session.settings_root)))
+                elif parsed.path == "/api/tasks":
+                    self._send_json({"tasks":task_chats.request(root,payload), "projects":task_chats.projects()})
+                elif parsed.path == "/api/task-window":
+                    if payload.get("root") != str(root):
+                        raise ValueError("Project changed")
+                    destination = str(payload.get("destination",root))
+                    if destination != str(root) and destination not in task_chats.projects():
+                        raise ValueError("Choose an existing task project")
+                    open_project_window(Path(destination))
+                    self._send_json({"opened":True})
                 elif parsed.path == "/api/chat":
-                    self._send_json(chat_with_model(root, payload, session.settings_root))
+                    key = payload.get("thread")
+                    if key:
+                        if payload.get("root") != str(root):
+                            raise ValueError("Project changed")
+                        item = task_chats.find(root,key)
+                        if payload.get("mode")=="agent" and item["owner"]=="AI · Alderaan":
+                            config = resolve_settings(session.settings_root).provider_config_for_mode("agent")
+                            if config.provider!="ollama" or urlparse(config.base_url).hostname!="alderaan.home":
+                                raise ValueError("Select Alderaan as Agent provider before sending this task")
+                    result=chat_with_model(root, payload, session.settings_root)
+                    if key and result.get("content"):
+                        for role,text in [("Human",payload["message"]),("AI",result["content"])]:
+                            task_chats.tasks(root,dict(root=str(root),action="record",id=key,role=role,text=text[:64000]))
+                    self._send_json(result)
                 elif parsed.path == "/api/providers/key":
                     self._send_json(providers.save_credential(str(payload.get("provider", "")), str(payload.get("key", "")), bool(payload.get("remember", True))))
                 elif parsed.path == "/api/providers/key/remove":
@@ -2761,7 +2816,7 @@ APP_HTML = r"""<!doctype html>
         </div>
       </section>
             <aside class="chat">
-                <div class="chat-head"><strong>Agent Chat</strong><span id="approvalBadge" class="muted">Approval required</span></div>
+                <div class="chat-head"><button id="threads" class="ide-button" style="max-width:62%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">Tasks &amp; chats ▾</button><span id="approvalBadge" class="muted">Approval required</span></div>
         <div class="modebar"><button class="active" data-mode="agent">Agent</button><button data-mode="plan">Plan</button><button data-mode="debug">Debug</button><button data-mode="hints">Hints</button></div>
         <details id="stepPanel" style="padding:6px 12px;max-height:36vh;overflow:auto"><summary id="stepHeadline">Staged task · Python</summary>
         <p>Uses committed HEAD and the project virtual environment. Enter a task in chat, then start here.</p>
@@ -2865,6 +2920,7 @@ APP_HTML = r"""<!doctype html>
         async function loadWorkspace(data) {
             data = data || await api("/api/workspace");
             state.root = data.root;
+            await window.taskMenu?.load(data.root);
             state.baseRoot = data.baseRoot || data.root;
             state.activeRepo = data.activeRepo || ".";
             state.tree = data.tree;
@@ -3588,7 +3644,7 @@ APP_HTML = r"""<!doctype html>
     function renderAgentRuns() {
       const messages = $("messages");
       const followOutput = messages.scrollHeight - messages.scrollTop - messages.clientHeight < 80;
-      const runs = state.agentRuns.filter(r => r.details?.repository === state.root);
+      const runs = state.agentRuns.filter(r => r.details?.repository === state.root && (r.details.thread_id || "") === (window.taskMenu?.id || ""));
       const ids = new Set(runs.map(r => r.id));
       $("messages").querySelectorAll("[data-chat-run]").forEach(n => { if (!ids.has(n.dataset.chatRun)) n.remove(); });
       const panel = $("agentRuns");
@@ -3715,7 +3771,7 @@ APP_HTML = r"""<!doctype html>
       try {
         const response = await api("/api/chat", {
           method: "POST", headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({message, mode, openFiles: state.openFiles})
+          body: JSON.stringify({message, mode, root, thread:window.taskMenu?.id || "", openFiles: state.openFiles})
         });
         if (root !== state.root) return;
         $("prompt").value = "";
@@ -4041,6 +4097,7 @@ APP_HTML = r"""<!doctype html>
   <script src="/static/projects.js"></script>
   <script src="/static/mcp.js"></script>
   <script src="/static/labs.js"></script>
+  <script src="/static/tasks.js"></script>
 </body>
 </html>
 """

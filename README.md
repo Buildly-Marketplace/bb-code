@@ -635,3 +635,45 @@ A `bcode recover` step can generate a separate Rust integration harness from a b
 Give the model the real public contracts and fixture instructions in the goal. This generation call receives neither the implementation draft nor its repair prompt. The checker expects qualified calls in the same Rust test and an assertion. This is a structural check. Review the assertions and run the test.
 
 Use a trusted verifier in an isolated disposable checkout. It receives the step name and must validate the harness, check the intended failure before implementation and execute the full suite for `--all`. Include at least one implementation step after an initially failing harness. The verifier must reject missing or skipped tests. Accepted harness files are frozen for subsequent steps in the run. Resume only reviewed candidates. Compiler diagnostics and recurring failures appear in the recovery log.
+
+## Project task chats
+
+Use **Tasks & chats** above the composer to create a named thread or return to
+General chat for older runs. Select a project with a handoff to open it in a
+new window. Open project browses other folders. Chats are indexed by resolved
+project path in the local data directory's `tasks.sqlite3`. It contains
+plaintext notes and replies. Protect that folder, exclude secrets and move
+handoffs deliberately if you relocate a repository. This is local state,
+outside Git. The project handoff note is shared across its threads.
+
+For a linked folder select ProductLabs issues and add the issue to a new chat.
+Review its scope before starting. Use Alderaan for routine updates. Assignment
+is a planning label. The selected agent still requires an explicit send.
+Named Alderaan agent tasks require an Ollama profile pointing at alderaan.home.
+Human and Other assignments do not start external workers.
+
+At each iteration record what changed, tests and skipped checks, remaining risks
+and the next decision. Set Human review. For a second opinion paste a short
+sanitized brief, choose OpenAI or Claude and confirm the individual call.
+The API receives that brief and a fixed review instruction. It has no access
+to the desktop chat, files or tools through this action. Provider usage is
+recorded. Configure credentials and model first. The human chooses Changes
+requested or Accepted. No automatic publication or Labs status update occurs.
+
+### Sections within a delivery output
+
+For local CLI delivery a Markdown output with three or more sentence-sized
+requirements on one named brief line is split into sections. Use explicit
+headings for precise control. A Python output can specify standalone function
+signatures. Separate literal requirements with ` | `. For example
+
+```text
+GUIDE.md: # Setup :: Describe the environment | Python
+GUIDE.md: ## Check :: Explain offline tests | pytest
+rules.py: def enabled(): :: Disabled by default | return False
+rules.py: def attempts(): :: Initial budget | return 3
+```
+
+Each section is generated and retried separately. An independent checker still
+needs to verify behavior. Structural and literal checks run again on repair and
+resume. A matching phrase alone cannot establish correctness.

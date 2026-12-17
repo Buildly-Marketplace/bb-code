@@ -23,10 +23,17 @@ def policy(root, scope, module, provider):
     return path, key
 
 
-def fallback(root, scope, module, provider="", once=False):
+def fallback(root, scope, module, provider="", once=False, *, review=False):
     if not provider:
         return None
-    path, key = policy(root, scope, module, provider)
+    if review:
+        if not once or provider not in ("openai", "anthropic"):
+            raise ValueError("Review requires explicit approval")
+        path, key = None, [providers.profiles()[provider]["model"]]
+        if not key[-1]:
+            raise ValueError("Configure a reviewer model first")
+    else:
+        path, key = policy(root, scope, module, provider)
 
     def call(prompt):
         if not once and (not path.exists() or json.loads(path.read_text()) != key):
@@ -63,7 +70,13 @@ def fallback(root, scope, module, provider="", once=False):
         if result.status_code != 200:
             raise ValueError(f"API returned HTTP {result.status_code}")
         data = result.json()
-        usage.record(provider, model, data.get("usage"), source="issue-fallback")
+        usage.record(
+            provider,
+            model,
+            data.get("usage"),
+            source="task-review" if review else "issue-fallback",
+            workspace=str(root.resolve()),
+        )
         blocks = (
             data.get("content", [])
             if provider == "anthropic"

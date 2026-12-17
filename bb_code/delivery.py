@@ -11,7 +11,7 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 
-from . import focused, task_graph
+from . import focused, sections, task_graph
 from .dependency_context import evidence
 from .providers import data_directory
 from .settings import resolve_settings
@@ -231,6 +231,9 @@ def deliver(
     print("Plan:", " → ".join(goals), flush=True)
 
     def verify(name: str) -> None:
+        for output in goals if name == "--all" else [name]:
+            if sections.contracts(brief, output):
+                sections.validate(brief, output, (root / output).read_text())
         result = subprocess.run(
             [*check, name],
             cwd=root,
@@ -275,6 +278,10 @@ def deliver(
                 verify(path)
             except ValueError as error:
                 repair_step(path, error)
+        elif sections.contracts(brief, path):
+            sections.compose(
+                settings, root, path, brief, lambda path=path: verify(path), context=prerequisites
+            )
         else:
             focused.artifact(
                 settings,

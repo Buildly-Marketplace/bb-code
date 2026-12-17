@@ -236,7 +236,7 @@ class OpenCodeRunner:
                 self.store.fail_run(run["id"], "Buildly Code restarted before this run finalized. Its private supervisor stops the runtime when the owner disconnects; inspect retained partial changes before retrying.")
         atexit.register(self.close)
 
-    def start(self, root: Path, task: str, settings: AgentSettings) -> dict[str, Any]:
+    def start(self, root: Path, task: str, settings: AgentSettings, *, thread_id: str = "") -> dict[str, Any]:
         task = task.strip()
         if not task or len(task) > 32000:
             raise ValueError("Enter an agent task between 1 and 32000 characters.")
@@ -250,8 +250,12 @@ class OpenCodeRunner:
                 raise ValueError("This runner is closed.")
             if self.active:
                 raise ValueError("An agent run is already active in this workspace. Cancel it or wait for completion.")
-            context, context_sources = project_context(root, self.store.list_runs())
-            run = self.store.start_run(task[:120], "opencode", {"task": task, "repository": str(root),
+            history = [r for r in self.store.list_runs() if (r.get("details") or {}).get("thread_id", "") == thread_id]
+            context, context_sources = project_context(root, history)
+            if thread_id:
+                from .task_chats import context as thread_context
+                context += thread_context(root, thread_id)
+            run = self.store.start_run(task[:120], "opencode", {"task": task, "thread_id": thread_id, "repository": str(root),
                 "model": settings.model, "model_provider": settings.provider, "runtime_version": SUPPORTED_VERSION, "approval_mode": "ask", "context_sources": context_sources})
             control = {"review": is_review(task), "answer_phase": False, "inspection_tools": [], "context": context, "sources": context_sources, "stop": threading.Event(), "proc": None, "session": None,
                        "thread": None, "api_lock": threading.Lock(), "process_lock": threading.Lock()}

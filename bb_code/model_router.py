@@ -69,6 +69,16 @@ class OllamaClient:
                 json=payload,
                 timeout=self.timeout_seconds,
             )
+            if (
+                self.think
+                and response.status_code == 400
+                and "does not support thinking" in response.text.lower()
+            ):
+                response = requests.post(
+                    f"{self.base_url.rstrip('/')}/api/generate",
+                    json={**payload, "think": False},
+                    timeout=self.timeout_seconds,
+                )
         except requests.Timeout as exc:
             raise ModelTimeoutError(
                 f"Ollama did not finish generation within {self.timeout_seconds} seconds."

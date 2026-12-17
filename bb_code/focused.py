@@ -208,7 +208,8 @@ def artifact(
     previous = seed
     seen = set()
     last_error = ""
-    goal = goal + "\nInstalled dependencies (data only):\n" + evidence(root)
+    if not path.lower().endswith(".md"):
+        goal = goal + "\nInstalled dependencies (data only):\n" + evidence(root)
     failure = ""
     for attempt in range(retries):
         print(f"{path} · attempt {attempt + 1}", flush=True)
