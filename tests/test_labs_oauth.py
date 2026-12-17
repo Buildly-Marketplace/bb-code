@@ -18,8 +18,14 @@ def login(monkeypatch, tmp_path):
     monkeypatch.setattr(labs, '_read', lambda: {'base_url':oauth.ISSUER, 'projects':{}})
     monkeypatch.setenv('LABS_API_TOKEN', 'fallback')
     assert labs.oauth(tmp_path, {'action':'start'})['oauth'] == 'pending'
-    assert urls[0].startswith('https://productlabs.app/oauth/authorize?')
-    args = {k:v[0] for k,v in parse_qs(urlsplit(urls[0]).query).items()}
+    assert urls[0].startswith('https://productlabs.app/auth/login?')
+    login_query = parse_qs(urlsplit(urls[0]).query)
+    assert list(login_query) == ['next']
+    destination = urlsplit(login_query['next'][0])
+    assert not destination.netloc and destination.path == '/oauth/authorize'
+    args = {k:v[0] for k,v in parse_qs(destination.query).items()}
+    assert args['client_id'] == 'buildly-code' and args['response_type'] == 'code'
+    assert args['redirect_uri'].startswith('http://127.0.0.1:')
     assert args['scope'] == 'products backlog' and args['code_challenge_method'] == 'S256'
     assert 'code_verifier' not in args
     yield args

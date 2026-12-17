@@ -158,7 +158,10 @@ def start():
         _pending, _state = flow, 'pending'
         threading.Thread(target=_serve, args=(flow,), daemon=True).start()
     try:
-        if webbrowser.open(ISSUER + '/oauth/authorize?' + query):
+        # Encode the whole local destination once. Otherwise the login handler
+        # sees the OAuth fields after the first ampersand as login arguments.
+        destination = "/oauth/authorize?" + query
+        if webbrowser.open(ISSUER + "/auth/login?" + urlencode({"next": destination})):
             return
     except (OSError, webbrowser.Error):
         pass
