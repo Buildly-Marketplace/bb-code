@@ -36,7 +36,7 @@ def test_local_agent_fixes_fixture_with_approved_tools(tmp_path: Path):
             "First run python3 -m unittest -v to observe the failing test. Then fix the addition bug in calculator.py. Read the file, edit only calculator.py, "
             "then run python3 -m unittest -v and report the actual result. Do not commit.",
             AgentSettings(ollama_url=os.environ["BB_CODE_LIVE_OLLAMA"],
-                          model=os.getenv("BB_CODE_LIVE_MODEL", "qwen3.5:9b")))
+                          model=os.getenv("BB_CODE_LIVE_MODEL", "qwen2.5-coder:14b")))
         seen = set()
         approved = set()
         deadline = time.monotonic() + 420

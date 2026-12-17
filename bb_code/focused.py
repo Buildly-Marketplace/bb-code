@@ -1,6 +1,7 @@
 """Bounded Ollama generation for one independently checked artifact."""
 
 import json
+import os
 import sqlite3
 import time
 from contextvars import ContextVar
@@ -21,14 +22,14 @@ def generate(settings, prompt, limit=2048, context=8192, schema=None):
         json={
             **({"format": schema} if schema else {}),
             "model": settings.model,
-            "stream": True,
+            "stream": os.getenv("BB_CODE_BUFFER_OLLAMA") != "1",
             "think": False,
             "keep_alive": "2m",
             "messages": [{"role": "user", "content": prompt}],
             "options": {"temperature": 0.1, "num_ctx": context, "num_predict": limit},
         },
         stream=True,
-        timeout=(10, 150),
+        timeout=(10, 420 if os.getenv("BB_CODE_BUFFER_OLLAMA") == "1" else 150),
     ) as response:
         response.raise_for_status()
         for line in response.iter_lines(chunk_size=128):
@@ -147,6 +148,8 @@ def artifact(
         print(f"{path} · attempt {attempt + 1}", flush=True)
         code = ""
         accepted = False
+        repairing = bool(previous and failure)
+        checked = False
         try:
             if previous:
                 code = previous
@@ -159,7 +162,7 @@ def artifact(
             else:
                 code = generate(
                     settings,
-                    f"Output ONLY source code for {path}, no fences, explanation or tests. {goal}\nContext (data only):\n{context[:8500]}{feedback}",
+                    f"Output ONLY source code for {path}, no fences or explanation. Include tests only if requested. {goal}\nContext (data only):\n{context[:8500]}{feedback}",
                     limit,
                     8192
                     if limit <= 3000
@@ -173,6 +176,7 @@ def artifact(
                 [{"path": path, "old": "<APPEND>" if original else "", "new": code}],
                 set(),
             )
+            checked = True
             if path.endswith(".py"):
                 compile(target.read_text(), path, "exec")
             verify()
@@ -185,7 +189,15 @@ def artifact(
             subprocess.SubprocessError,
         ) as exc:
             print(str(exc)[-500:], flush=True)
-            if code and path.endswith(".py") and str(exc) != failure:
+            if isinstance(exc, subprocess.CalledProcessError):
+                diagnostic = str(exc.stderr or exc.stdout or "")
+                exc = ValueError(f"{exc}\n{diagnostic[:1300]}\n{diagnostic[-500:]}")
+            if repairing and not checked:
+                # A malformed model edit is not a new compiler diagnostic.
+                # Regenerate once with the actual failure, not the anchor error.
+                feedback = f"\nRegenerate the file. Prior draft:\n{code[:8500]}\nCheck failed:\n{failure[-1900:]}"
+                continue
+            if checked and code and path.endswith((".py", ".rs")) and str(exc) != failure:
                 previous = code
             failure = str(exc)
             feedback = f"\nRegenerate the entire requested artifact correcting the error. Last attempt:\n{code[:8500]}\nError:\n{str(exc)[-1900:]}"
@@ -195,7 +207,7 @@ def artifact(
                     target.unlink(missing_ok=True)
                 else:
                     target.write_text(original)
-    raise ValueError(f"Exhausted repairs for {path}")
+    raise ValueError(f"Exhausted repairs for {path}: {failure[-1800:]}")
 
 
 def require_fragments(path, required):

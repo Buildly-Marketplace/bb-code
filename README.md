@@ -35,8 +35,21 @@ Use `bcode --new ~/Projects/my-project` to create and open a project, or `bcode 
 - The default model installed if you use the default settings:
 
 ```bash
-ollama pull qwen3.5:9b
+ollama pull qwen2.5-coder:14b
 ```
+
+The default Alderaan coding model is Qwen 2.5 Coder 14B. Existing explicit
+project and provider model overrides still take precedence.
+
+For Rust edits in a project with a root Cargo.toml, the desktop agent looks
+for a successful full `cargo test` after the last observed file edit.
+It can request up to two continuations, shared with interrupted-response
+recovery. Commands still use the normal approval policy. Filtered tests,
+custom wrappers and shell-only edits need manual verification.
+
+For slow local network streams set `BB_CODE_BUFFER_OLLAMA=1` before starting
+a focused generation run. It receives each file in one response, so per-token
+progress is unavailable.
 
 ## Install
 
@@ -443,7 +456,7 @@ Open **Staged task · Python** in Agent Chat. Type the goal in the composer, the
 
 The plan starts with 3–20 steps. A blocked step can split in two after three attempts, to a maximum depth of three splits and 40 total steps. The editor supports inserting before a Python symbol, replacing a single definition or appending content. Tests and migrations from earlier checkpoints are protected. **Pause** takes effect on a progress event. A running test can finish first. **Resume** copies the last verified commit into a fresh candidate and rechecks the baseline. In-progress edits are left in the prior clone. A run interrupted before a plan was saved must be restarted.
 
-For the CLI, repeat the same task, repository, issue, scope and check with `--resume /path/to/candidate`. Add `--fallback qwen2.5-coder:14b` to use another installed Ollama model on edit retries. On desktop the optional `code` split-model override supplies this setting. Neither option enables cloud fallback.
+For the CLI, repeat the same task, repository, issue, scope and check with `--resume /path/to/candidate`. Add `--fallback qwen3.5:9b` to use another installed Ollama model on edit retries. On desktop the optional `code` split-model override supplies this setting. Neither option enables cloud fallback.
 
 Local state is kept under `~/.bb-code/staged/` (or `$BB_CODE_STATE_DIR/staged/`). This includes full Git clones, test commands, goals, plans, changed code, checkpoint hashes and a per-project index of files and completed step titles. Desktop status is in `~/.bb-code/checkpoints/`. Keep secrets out of task descriptions and test arguments. Review disk usage periodically and retain any candidates you need before deleting old runs. A passing set of steps still needs independent acceptance tests and human review. Publication remains a separate explicit action.
 

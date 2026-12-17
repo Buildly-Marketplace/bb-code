@@ -45,7 +45,7 @@ def test_local_is_default_and_no_cloud_fallback(keys):
     settings=AgentSettings()
     assert settings.provider=='ollama'
     assert settings.ollama_url=='http://alderaan.home:11434'
-    assert settings.model=='qwen3.5:9b'
+    assert settings.model=='qwen2.5-coder:14b'
     with pytest.raises(ValueError,match='API key'):
         runtime_config(replace(settings,provider='xai'))
     assert model_client(settings).__class__ is OllamaClient

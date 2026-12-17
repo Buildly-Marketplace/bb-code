@@ -14,7 +14,7 @@ from . import usage
 
 DEFAULT_OLLAMA_URL = "http://alderaan.home:11434"
 DEFAULT_NUM_CTX = 16384
-DEFAULT_MODEL = "qwen3.5:9b"
+DEFAULT_MODEL = "qwen2.5-coder:14b"
 
 
 class ModelError(RuntimeError):

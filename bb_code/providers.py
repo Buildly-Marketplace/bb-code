@@ -89,7 +89,7 @@ def profiles() -> dict:
         saved = json.loads(path.read_text())
     except (OSError, ValueError):
         saved = {}
-    return {name:{'model': saved.get(name, {}).get('model', 'qwen3.5:9b' if name == 'ollama' else ''),
+    return {name:{'model': saved.get(name, {}).get('model', 'qwen2.5-coder:14b' if name == 'ollama' else ''),
                   'base_url': saved.get(name, {}).get('base_url', data['base_url']) if name == 'ollama' else data['base_url']}
             for name,data in PROVIDERS.items()}
 

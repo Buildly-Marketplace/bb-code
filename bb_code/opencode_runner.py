@@ -19,7 +19,7 @@ from typing import Any
 
 import requests
 
-from .agent_results import classify_tools, unexecuted_calls
+from .agent_results import classify_tools, rust_check_needed, unexecuted_calls
 from .project_memory import project_context
 from .review_flow import REVIEW_PERMISSIONS, answer_prompt, configure_review, contradictory_reuse_percentage, incomplete_answer, inspection_context, is_review
 from .subprocess_entry import worker_command
@@ -473,6 +473,17 @@ class OpenCodeRunner:
                             self._details(run_id, verification=result_text)
                             break
                         outcome = classify_tools(tools, inspection=control["review"])
+                        if (not control["review"] and (worktree / "Cargo.toml").is_file()
+                                and rust_check_needed(tools)):
+                            if not outcome["tool_errors"] or all(
+                                e["tool"] == "bash" and isinstance(e["exit"], int)
+                                for e in outcome["unresolved_errors"]
+                            ):
+                                if self._continue_response(run_id, control, sid, config, "rust_test"):
+                                    control["continued_response"] = response_key
+                                    empty_idle = 0
+                                    continue
+                            outcome.update(status="needs_review", verification="No successful cargo test after the final Rust edit.")
                         result_status = outcome.pop("status")
                         self._details(run_id, **outcome)
                         contradictory = control["review"] and contradictory_reuse_percentage(task, final_text)
@@ -500,6 +511,8 @@ class OpenCodeRunner:
                             result_status = "needs_review"
                             self._details(run_id, verification="The model did not produce a substantive answer. Inspection results are retained.")
                             result_text = "The model finished inspecting but did not answer the question. " + (final_text or "No answer was returned.")
+                        if result_status == "needs_review" and outcome.get("verification", "").startswith("No successful cargo test"):
+                            result_text = outcome["verification"] + "\n" + result_text
                         if result_status == "needs_review" and outcome["tool_errors"]:
                             result_text = "Agent stopped with unresolved operations.\n" + result_text
                         commands = [f"{c['command']}: exit {c['exit']}" for c in outcome["command_results"]]
@@ -545,6 +558,11 @@ class OpenCodeRunner:
         if reason == "promised_edit":
             guidance = ("You described edits but made no tool calls. Follow the user's scope and approval limits. "
                         "Perform the first authorized edit using the runtime tool now or state the concrete blocker.")
+        if reason == "rust_test":
+            guidance = ("Rust edits lack a passing test after the last change. Respect user command restrictions "
+                        "and approvals. Inspect compiler or test errors, repair the cause without weakening tests, "
+                        "then repeat the same cargo test command, or run cargo test --locked if none ran. "
+                        "If blocked, explain why. Do not bypass denials.")
         if attempts >= 2:
             return False
         with control["api_lock"]:
@@ -553,9 +571,9 @@ class OpenCodeRunner:
             self._request(control, "POST", f"/session/{sid}/prompt_async", json={
                 "agent": "bb-answer" if control["answer_phase"] else "bb-code",
                 "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
-                "parts": [{"type": "text", "text": guidance if reason == "promised_edit" else guidance + "Your previous response was interrupted (" + reason + "). Continue the same task from the existing workspace and completed tool results. Do not restart or repeat completed operations. Inspect current state before retrying any interrupted edit. Make only the next small focused edit per tool call, not a full-file rewrite; run relevant tests. Keep explanations brief. If this is an answer-only session, give a concise final answer now without tools."}]})
+                "parts": [{"type": "text", "text": guidance if reason in ("promised_edit", "rust_test") else guidance + "Your previous response was interrupted (" + reason + "). Continue the same task from the existing workspace and completed tool results. Do not restart or repeat completed operations. Inspect current state before retrying any interrupted edit. Make only the next small focused edit per tool call, not a full-file rewrite; run relevant tests. Keep explanations brief. If this is an answer-only session, give a concise final answer now without tools."}]})
         control["response_continuations"] = attempts + 1
-        key = {"promised_edit": "promised_edit_continuations", "length": "length_continuations", "stream_timeout": "stream_continuations", "empty_response": "empty_continuations", "printed_calls": "printed_call_continuations"}[reason]
+        key = {"rust_test": "rust_test_continuations", "promised_edit": "promised_edit_continuations", "length": "length_continuations", "stream_timeout": "stream_continuations", "empty_response": "empty_continuations", "printed_calls": "printed_call_continuations"}[reason]
         control[key] = control.get(key, 0) + 1
         self._details(run_id, response_continuations=attempts + 1, **{key: control[key]})
         self.store.update_run(run_id, progress_message="Resuming interrupted model response (" + str(attempts + 1) + "/2)")

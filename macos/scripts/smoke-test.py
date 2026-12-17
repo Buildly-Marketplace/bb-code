@@ -20,7 +20,7 @@ parser.add_argument('--ollama')
 parser.add_argument('--unborn', action='store_true', help='Exercise the agent before the first commit')
 parser.add_argument('--native', action='store_true', help='Launch the actual SwiftUI app through LaunchServices')
 parser.add_argument('--report-dir', type=Path)
-parser.add_argument('--model', default='qwen3.5:9b')
+parser.add_argument('--model', default='qwen2.5-coder:14b')
 args = parser.parse_args()
 resources = args.app.resolve() / 'Contents/Resources'
 backend = resources / 'backend/buildly-code-backend'

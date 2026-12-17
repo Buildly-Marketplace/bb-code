@@ -79,3 +79,27 @@ def unexecuted_calls(text: str) -> bool:
         and isinstance(call.get("arguments"), dict)
         for call in calls
     )
+
+
+def rust_check_needed(tools):
+    """Require a successful Cargo test after the latest Rust edit."""
+    import re
+
+    pending = False
+    for tool in tools:
+        state = tool.get("state") or {}
+        args = state.get("input") or {}
+        if state.get("status") != "completed" or not isinstance(args, dict):
+            continue
+        if tool.get("tool") in {"edit", "write", "multiedit", "apply_patch"}:
+            if re.search(r'(?:\.rs|Cargo\.(?:toml|lock))$', str(
+                args.get("filePath") or args.get("path") or args.get("patchText") or ""
+            ), re.MULTILINE):
+                pending = True
+        elif tool.get("tool") == "bash" and re.fullmatch(
+            r'(?:/[\w./-]+/)?cargo test(?: (?:--locked|--offline|--workspace|--all-targets|--all-features|--frozen))*',
+            str(args.get("command", "")).strip()
+        ):
+            if (state.get("metadata") or {}).get("exit") == 0:
+                pending = False
+    return pending
