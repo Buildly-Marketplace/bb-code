@@ -405,8 +405,10 @@ Previous attempt failed and was rolled back. Correct this issue: {error}"""
                     repair = None
                     event("Repairing " + name)
                     apply(root, prior, protected)
+                    from .dependency_context import evidence
+                    api = evidence(root, str(error))
                     edits = correction(
-                        engine, name, (root / name).read_text(), step["goal"], error
+                        engine, name, (root / name).read_text(), step["goal"], str(error)[:1600] + "\n" + api
                     )
                     if django:
                         validate_forms(edits)

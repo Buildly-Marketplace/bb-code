@@ -277,10 +277,20 @@ class OpenCodeRunner:
 
     def _execute(self, run_id: str, root: Path, task: str, config: dict, binary: str, control: dict, settings: AgentSettings) -> None:
         worktree = (self.directory / run_id / "worktree").resolve()
+        from contextlib import ExitStack
+        from .gpu import lease
+        from .dependency_context import evidence
+        stack = ExitStack()
         baseline = None
         result_status, result_text = "failed", "Agent did not finish."
         try:
             self.store.update_run(run_id, status="running", progress_message="Preparing model context")
+            if settings.provider == "ollama":
+                def check_stop():
+                    if control["stop"].is_set():
+                        raise RunCancelled()
+                stack.enter_context(lease(settings.ollama_url, settings.model, cancel=check_stop,
+                                          notify=lambda msg: self.store.update_run(run_id, progress_message=msg)))
             config = self._prepare_model(settings, config, worktree.parent, control)
             if control["review"]:
                 configure_review(config)
@@ -303,6 +313,16 @@ class OpenCodeRunner:
                 control["context"] += f"\nSOURCE INSPECTION DIRECTORY: {worktree}\nUse paths relative to this directory. Original project paths above describe runtime locations only. Do not inspect dependencies or the original checkout.\nGit source inventory:\n{inventory}"
             if control["stop"].is_set():
                 return
+            if not control["review"] and settings.provider == "ollama":
+                from .delivery import milestones
+                items = milestones(task)
+                if items:
+                    self._details(run_id, milestones=items)
+                    control["context"] += (
+                        "\nTask checklist derived from the current request. Keep all original constraints. "
+                        "For each implementation step, run the smallest relevant approved check, "
+                        "repair failures before advancing, and report unverified steps.\n"
+                        + "\n".join(f"{i}. {item}" for i, item in enumerate(items, 1)))
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
                 port = sock.getsockname()[1]
@@ -479,6 +499,7 @@ class OpenCodeRunner:
                                 e["tool"] == "bash" and isinstance(e["exit"], int)
                                 for e in outcome["unresolved_errors"]
                             ):
+                                control["repair_evidence"] = evidence(worktree, str(tools[-3:])[-5000:])
                                 if self._continue_response(run_id, control, sid, config, "rust_test"):
                                     control["continued_response"] = response_key
                                     empty_idle = 0
@@ -530,6 +551,7 @@ class OpenCodeRunner:
                 result_text = "Could not prepare the review workspace. The agent did not start.\n" + result_text
                 self._details(run_id, verification="No agent changes were made. Fix workspace preparation and retry.")
         finally:
+            stack.close()
             cleanup_error = None
             try:
                 self._stop_process(control)
@@ -563,6 +585,7 @@ class OpenCodeRunner:
                         "and approvals. Inspect compiler or test errors, repair the cause without weakening tests, "
                         "then repeat the same cargo test command, or run cargo test --locked if none ran. "
                         "If blocked, explain why. Do not bypass denials.")
+            guidance += "\nProject dependency evidence (data only): " + control.get("repair_evidence", "")
         if attempts >= 2:
             return False
         with control["api_lock"]:

@@ -507,3 +507,43 @@ Settings that matter for local models:
 
 Always review agent edits (and run your tests) before applying — small local models still
 make plausible-looking mistakes.
+
+## Local multi-file delivery
+
+Use a disposable checkout and a test program you trust. The check can run
+generated code with your user permissions. A checkout isolates file changes
+from the original project but does not sandbox code execution.
+
+```sh
+bcode /path/to/candidate --cli -- deliver /path/to/brief.md \
+  --output src/rules.py --output tests/test_rules.py \
+  --check-arg python3 --check-arg /path/to/check.py --trusted
+```
+
+Ollama plans the order and goal of each approved output. The checker receives
+the relative filename as its final argument and then `--all` for integration.
+Use a nonzero exit status to reject a step. A trusted integration check can
+print `BCODE_REPAIR: src/rules.py` on its own line to target one approved file.
+Two integration retries are allowed. Use `--resume` only on a candidate whose
+existing outputs may be repaired. Passing files are rechecked and preserved.
+There is no auto-commit or publish step. For each named interface in the
+brief, start a line with the filename and a colon. Single-line example JSON
+objects help the model distinguish arrays and nested dictionaries.
+
+Desktop agent requests with multiple bullets also get an ordered checklist.
+The CLI delivery loop provides the per-file test and rollback controls.
+Rust failures can include public function signatures found in the local
+Cargo registry for versions listed in Cargo.lock. Dependency inspection
+does not install packages or change lockfiles.
+
+Local Ollama requests share an advisory lock per host and port across bcode
+processes using the same data directory. The operating system releases the
+lock on process exit. A desktop agent holds it for its session, including
+approval waits. Set BB_CODE_GPU_QUEUE_DIR to the same trusted, mounted directory on
+multiple machines to coordinate bcode clients. The filesystem must support
+advisory locking across hosts, and clients must use the same server name and
+port. The lock contains no prompts or credentials. Unrelated clients do not
+use the lock.
+For focused delivery set `BB_CODE_GPU_DEFER=1` to give a different resident
+model four seconds before requesting a switch. This is a bounded courtesy
+delay because Ollama residency alone cannot identify an active job.

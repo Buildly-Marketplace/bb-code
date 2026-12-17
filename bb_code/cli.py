@@ -739,5 +739,22 @@ def publish_staged(candidate: Path, github: str = typer.Option(...), base: str =
         raise typer.Exit(1)
 
 
+
+
+@app.command("deliver")
+def deliver_command(
+    brief: Path,
+    output: Annotated[list[str], typer.Option("--output")],
+    check: Annotated[list[str], typer.Option("--check-arg")],
+    trusted: bool = False,
+    resume: bool = False,
+) -> None:
+    """Plan and test new files in a disposable checkout, using only local Ollama."""
+    if not trusted:
+        raise typer.BadParameter("Use --trusted only for a reviewed check in a disposable checkout")
+    from .delivery import deliver
+    deliver(Path.cwd(), brief.read_text(), output, check, resume)
+
+
 if __name__ == "__main__":
     app()

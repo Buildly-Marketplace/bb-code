@@ -9,6 +9,7 @@ from typing import Any
 import requests
 
 from .model_pool import MODEL_POOL
+from .gpu import lease
 from .providers import PROVIDERS, credential
 from . import usage
 
@@ -42,6 +43,10 @@ class OllamaClient:
     num_ctx: int = 0  # 0 = the model's own setting if it has one, else DEFAULT_NUM_CTX
 
     def generate(self, prompt: str, json_mode: bool = False) -> str:
+        with lease(self.base_url, self.model):
+            return self._generate(prompt, json_mode)
+
+    def _generate(self, prompt, json_mode):
         self.ensure_model_available()
         options: dict[str, Any] = {"temperature": 0.2}
         ctx = self.num_ctx or (None if self._model_num_ctx() else DEFAULT_NUM_CTX)

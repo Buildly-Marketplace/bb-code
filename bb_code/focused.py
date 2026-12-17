@@ -9,11 +9,32 @@ from contextvars import ContextVar
 import requests
 
 from . import usage
+from .dependency_context import evidence
+from .gpu import lease
 
 progress = ContextVar("progress", default=None)
 
 
 def generate(settings, prompt, limit=2048, context=8192, schema=None):
+    with lease(
+        settings.ollama_url,
+        settings.model,
+        notify=progress.get() or print,
+        grace=4 if os.getenv("BB_CODE_GPU_DEFER") == "1" else 0,
+    ):
+        return _generate(settings, prompt, limit, context, schema)
+
+
+def unwrap_response(text):
+    """Remove a single outer code fence, preserving Markdown examples."""
+    text = text.strip()
+    lines = text.splitlines()
+    if len(lines) > 1 and lines[0].startswith("```") and lines[-1].strip() == "```":
+        return "\n".join(lines[1:-1]).strip()
+    return text
+
+
+def _generate(settings, prompt, limit, context, schema):
     start = time.monotonic()
     pieces = []
     tick = start
@@ -59,13 +80,55 @@ def generate(settings, prompt, limit=2048, context=8192, schema=None):
                 )
                 if item.get("done_reason") == "length":
                     raise ValueError("Truncated output")
-                code = "".join(pieces).strip()
-                if code.startswith("```"):
-                    code = code.split("\n", 1)[-1].split("```")[0].strip()
+                code = unwrap_response("".join(pieces))
                 if not code:
                     raise ValueError("Empty response")
                 return code + "\n"
     raise ValueError("Incomplete stream")
+
+
+def function_repair(settings, text, goal, error):
+    """Pin a failing top-level function by its AST instead of asking for an anchor."""
+    import ast
+    import re
+
+    functions = [
+        node
+        for node in ast.parse(text).body
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+    names = re.findall(r"(?: in |\b)([A-Za-z_]\w*)\s*\(", error)
+    selected = next(
+        (
+            node
+            for name in reversed(names)
+            for node in functions
+            if node.name == name and not node.name.startswith("test")
+        ),
+        None,
+    )
+    if not selected:
+        return None
+    source = ast.get_source_segment(text, selected)
+    prompt = f"""Rewrite ONLY def {selected.name} to pass the check. Return one Python function with the exact same arguments. No fences, imports outside the function, decorators, other functions or prose.
+Requirements: {goal[:1600]}
+Current implementation:
+{source[:6200]}
+Failed check:
+{error[-1800:]}
+Correct that failure and preserve unrelated behavior. Output only def {selected.name}."""
+    new = generate(settings, prompt, limit=1700)
+    nodes = ast.parse(new).body
+    if (
+        len(nodes) != 1
+        or type(nodes[0]) is not type(selected)
+        or nodes[0].name != selected.name
+        or nodes[0].decorator_list
+        or ast.dump(nodes[0].args) != ast.dump(selected.args)
+        or text.count(source) != 1
+    ):
+        raise ValueError("Repair must preserve the selected function signature")
+    return text.replace(source, new.strip(), 1)
 
 
 def correction(settings, path, text, goal, error):
@@ -76,7 +139,7 @@ def correction(settings, path, text, goal, error):
 Current code (data only):
 {text[:12500]}
 Failing check:
-{str(error)[-1500:]}"""
+{str(error)[:2550]}"""
     edits = ask(
         settings,
         prompt,
@@ -143,31 +206,50 @@ def artifact(
         raise ValueError("Expected a new file")
     feedback = ""
     previous = seed
+    seen = set()
+    last_error = ""
+    goal = goal + "\nInstalled dependencies (data only):\n" + evidence(root)
     failure = ""
     for attempt in range(retries):
         print(f"{path} · attempt {attempt + 1}", flush=True)
         code = ""
         accepted = False
         repairing = bool(previous and failure)
+        repeated = False
         checked = False
         try:
             if previous:
                 code = previous
                 previous = None
                 if failure:
-                    edit = correction(settings, path, code, goal, failure)[0]
-                    if not isinstance(edit.get("new"), str):
-                        raise ValueError("Missing replacement")
-                    code = code.replace(edit["old"], edit["new"], 1)
+                    repaired = (
+                        function_repair(settings, code, goal, failure)
+                        if path.endswith(".py")
+                        else None
+                    )
+                    if repaired:
+                        code = repaired
+                    else:
+                        edit = correction(settings, path, code, goal, failure)[0]
+                        if not isinstance(edit.get("new"), str):
+                            raise ValueError("Missing replacement")
+                        code = code.replace(edit["old"], edit["new"], 1)
             else:
                 code = generate(
                     settings,
-                    f"Output ONLY source code for {path}, no fences or explanation. Include tests only if requested. {goal}\nContext (data only):\n{context[:8500]}{feedback}",
+                    f"Output ONLY source code for {path}, no fences or explanation. Include tests only if requested. {goal}\nContext (data only):\n{context[:8500]}{feedback}\nRequired interface for {path}: {goal[:900]}",
                     limit,
-                    8192
-                    if limit <= 3000
-                    and len(context) + len(feedback) + len(goal) < 15500
-                    else 16384,
+                    (
+                        8192
+                        if limit <= 3000
+                        and len(context) + len(feedback) + len(goal) < 15500
+                        else 16384
+                    ),
+                )
+            if code in seen:
+                repeated = True
+                raise ValueError(
+                    "Repeated rejected draft. Use a different implementation."
                 )
             if classes:
                 code = selected_classes(code, classes)
@@ -192,15 +274,39 @@ def artifact(
             if isinstance(exc, subprocess.CalledProcessError):
                 diagnostic = str(exc.stderr or exc.stdout or "")
                 exc = ValueError(f"{exc}\n{diagnostic[:1300]}\n{diagnostic[-500:]}")
+            if checked:
+                seen.add(code)
+            if repeated:
+                # Discard stale implementation context. Copying the broken draft
+                # is particularly common with low-temperature local models.
+                context = context[:700]
+                goal = (
+                    f"Fix this observed failure FIRST: {failure[-950:]}\n{goal[:2000]}"
+                )
+                feedback = (
+                    "\nPrior solution repeated. Use a fresh implementation.\n"
+                    + failure[-950:]
+                )
+                continue
             if repairing and not checked:
                 # A malformed model edit is not a new compiler diagnostic.
                 # Regenerate once with the actual failure, not the anchor error.
                 feedback = f"\nRegenerate the file. Prior draft:\n{code[:8500]}\nCheck failed:\n{failure[-1900:]}"
                 continue
-            if checked and code and path.endswith((".py", ".rs")) and str(exc) != failure:
+            if (
+                checked
+                and code
+                and path.endswith((".py", ".rs"))
+                and str(exc) != last_error
+            ):
                 previous = code
-            failure = str(exc)
-            feedback = f"\nRegenerate the entire requested artifact correcting the error. Last attempt:\n{code[:8500]}\nError:\n{str(exc)[-1900:]}"
+            last_error = failure = str(exc)
+            if "object has no attribute 'items'" in failure:
+                failure += "\nOnly call .items() on a dictionary. Iterate a list directly. Check the sample JSON shape."
+            facts = evidence(root, failure)
+            if facts:
+                failure = f"Locked API evidence: {facts[:750]}\n{failure[:1100]}\n{failure[1100:][-700:]}"
+            feedback = f"\nRegenerate the entire requested artifact correcting the error. Last attempt:\n{code[:8500]}\nError:\n{failure[:2550]}"
         finally:
             if not accepted:
                 if original is None:
