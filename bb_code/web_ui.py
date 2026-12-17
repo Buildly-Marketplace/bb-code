@@ -2190,7 +2190,20 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                 return
             try:
                 root = session.root
-                if parsed.path == "/api/workspace":
+                if parsed.path == "/api/projects/init":
+                    if get_runner(session.settings_root).active:
+                        raise ValueError("Finish or cancel the active run first.")
+                    parent = Path(str(payload.get("parent", ""))).expanduser()
+                    if not parent.is_absolute() or not parent.is_dir():
+                        raise ValueError("Choose a project location first.")
+                    name = payload.get("name")
+                    if name is not None and (not isinstance(name, str) or not name.strip()
+                            or name.startswith(".") or "/" in name or ":" in name):
+                        raise ValueError("Enter a single new folder name.")
+                    target = parent / name if name else parent
+                    project_library.initialize_project(target, create=name is not None)
+                    self._send_json({"path": str(target.resolve())})
+                elif parsed.path == "/api/workspace":
                     if get_runner(session.settings_root).active:
                         raise ValueError("Cancel or finish the active agent run before changing projects.")
                     close_runner(session.settings_root)

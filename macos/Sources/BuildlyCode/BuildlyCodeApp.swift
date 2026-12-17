@@ -25,6 +25,62 @@ final class DesktopModel: ObservableObject {
     private var observed = Set<String>()
     private var generation = UUID()
 
+    func createProject(existing: Bool = false) {
+        guard !launching, !activeRun else { return }
+        let panel = NSOpenPanel()
+        panel.title = existing ? "Choose a folder to initialize" : "Choose a parent folder for your project"
+        panel.prompt = existing ? "Choose Folder" : "Choose Location"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let alert = NSAlert()
+        alert.messageText = existing ? "Initialize Git here?" : "Name your new project"
+        alert.informativeText = folder.path + "\n\nCreates a local Git repository on main. No files will be staged, committed or published."
+        let name = NSTextField(frame: NSRect(x: 0, y: 0, width: 340, height: 26))
+        if !existing {
+            name.placeholderString = "my-project"
+            alert.accessoryView = name
+            alert.window.initialFirstResponder = name
+        }
+        alert.addButton(withTitle: existing ? "Initialize Git" : "Create Project")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let component = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !existing && (component.isEmpty || component.hasPrefix(".") || component.contains("/") || component.contains(":")) {
+            message = "Enter a single project folder name."
+            return
+        }
+        let target = existing ? folder : folder.appendingPathComponent(component)
+        guard let executable = Bundle.main.resourceURL?.appendingPathComponent("backend/buildly-code-backend") else { return }
+        let child = Process()
+        let errors = Pipe()
+        child.executableURL = executable
+        child.arguments = ["--bcode", existing ? "--init" : "--new", "--init-only", target.path]
+        child.standardError = errors
+        child.standardOutput = FileHandle.nullDevice
+        launching = true
+        message = "Initializing local Git repository…"
+        child.terminationHandler = { [weak self] task in
+            let detail = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            Task { @MainActor in
+                guard let self else { return }
+                self.launching = false
+                if task.terminationStatus == 0 {
+                    self.open(target)
+                } else {
+                    self.message = detail.split(separator: "\n").last.map(String.init) ?? "Could not initialize Git."
+                    let error = NSAlert()
+                    error.messageText = "Could not initialize Git"
+                    error.informativeText = self.message
+                    error.runModal()
+                }
+            }
+        }
+        do { try child.run() }
+        catch { launching = false; message = error.localizedDescription }
+    }
+
     func chooseRepository() {
         let panel = NSOpenPanel()
         panel.title = "Open a repository in Buildly Code"
@@ -403,6 +459,9 @@ struct BuildlyCodeApp: App {
                         Text("Buildly Code").font(.system(.largeTitle, design: .rounded, weight: .bold))
                         Text("Your repository. Your agents. Your infrastructure.").foregroundStyle(.secondary)
                         if model.launching { ProgressView() }
+                        Button("New Project…") { model.createProject() }
+                            .buttonStyle(.borderedProminent).disabled(model.launching)
+                        Button("Initialize Git in Existing Folder…") { model.createProject(existing: true) }.disabled(model.launching)
                         Button("Open Repository…") { model.chooseRepository() }
                             .buttonStyle(.borderedProminent).disabled(model.launching)
                         ForEach(model.recent.prefix(5), id: \.self) { path in
@@ -422,6 +481,7 @@ struct BuildlyCodeApp: App {
             }
             .frame(minWidth: 1100, minHeight: 720)
             .toolbar {
+                Button { model.createProject() } label: { Label("New Project", systemImage: "plus.folder") }.disabled(model.launching || model.activeRun)
                 Button { model.chooseRepository() } label: { Label("Open Repository", systemImage: "folder") }.disabled(model.launching)
                 Menu("Recent") { ForEach(model.recent, id: \.self) { path in Button(path) { model.open(URL(fileURLWithPath: path)) } } }
                 Button { model.webView?.evaluateJavaScript("document.querySelector('[data-view=settings]').click()") } label: { Label("Model Settings", systemImage: "slider.horizontal.3") }.disabled(model.connection == nil)
@@ -435,7 +495,11 @@ struct BuildlyCodeApp: App {
             }
         }
         .commands {
-            CommandGroup(replacing: .newItem) { Button("Open Repository…") { model.chooseRepository() }.keyboardShortcut("o") }
+            CommandGroup(replacing: .newItem) {
+                Button("New Project…") { model.createProject() }.keyboardShortcut("n").disabled(model.launching || model.activeRun)
+                Button("Initialize Git in Existing Folder…") { model.createProject(existing: true) }.disabled(model.launching || model.activeRun)
+                Button("Open Repository…") { model.chooseRepository() }.keyboardShortcut("o")
+            }
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { updater.showSheet = true; Task { await updater.check() } }
             }

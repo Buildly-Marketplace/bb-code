@@ -73,7 +73,9 @@ def stage_snapshot(root: Path, env: dict[str, str]) -> None:
     # Update tracked files separately: explicit add -A paths can reject tracked
     # files beneath a directory now covered by an ignore rule. Never force-add
     # ignored files; only discover new files through Git's standard exclusions.
-    git(root, "add", "-u", "--", ".", ":(exclude).bb", env=env)
+    # Git rejects explicit pathspecs when the temporary index has no matches.
+    if git(root, "ls-files", "--cached", "--", ".", ":(exclude).bb", env=env):
+        git(root, "add", "-u", "--", ".", ":(exclude).bb", env=env)
     names = git(root, "ls-files", "--others", "--exclude-standard", "-z", env=env)
     paths = sorted({p for p in names.split(b"\0") if p and p != b".bb" and not p.startswith(b".bb/")})
     if paths:
@@ -81,22 +83,41 @@ def stage_snapshot(root: Path, env: dict[str, str]) -> None:
             input=b"\0".join(paths) + b"\0", env=env)
 
 
-def snapshot(root: Path, destination: Path) -> str:
-    """Use a temporary index: preserve staged/unstaged changes and nonignored files."""
-    top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).strip()).resolve()
+def snapshot_parent(root: Path) -> str | None:
+    """Accept an unborn branch without treating other Git errors as empty history."""
+    try:
+        top = Path(os.fsdecode(git(root, "rev-parse", "--show-toplevel")).strip()).resolve()
+    except ValueError as exc:
+        if "not a git repository" in str(exc).lower():
+            raise ValueError("This folder needs Git for agent runs. Choose Initialize Git in Existing Folder or run bcode --init .") from None
+        raise
     if top != root.resolve():
         raise ValueError("Select the Git repository root before starting an agent run.")
-    parent = git(root, "rev-parse", "HEAD").decode().strip()
+    try:
+        return git(root, "rev-parse", "--verify", "HEAD^{commit}").decode().strip()
+    except ValueError:
+        status = git(root, "--no-optional-locks", "status", "--porcelain=v2", "--branch",
+                     "--untracked-files=no", "--ignore-submodules=all")
+        if b"# branch.oid (initial)" not in status.splitlines():
+            raise
+        git(root, "symbolic-ref", "--quiet", "HEAD")
+        return None
+
+
+def snapshot(root: Path, destination: Path) -> str:
+    """Keep the user's branch and index untouched, even before the first commit."""
+    parent = snapshot_parent(root)
     destination.parent.mkdir(parents=True, exist_ok=True)
     index = destination.parent / "snapshot-index"
     env = {**os.environ, "GIT_INDEX_FILE": str(index),
            "GIT_AUTHOR_NAME": "Buildly Code", "GIT_AUTHOR_EMAIL": "bb-code@localhost",
            "GIT_COMMITTER_NAME": "Buildly Code", "GIT_COMMITTER_EMAIL": "bb-code@localhost"}
     try:
-        git(root, "read-tree", "HEAD", env=env)
+        git(root, "read-tree", parent or "--empty", env=env)
         stage_snapshot(root, env)
         tree = git(root, "write-tree", env=env).decode().strip()
-        commit = git(root, "commit-tree", tree, "-p", parent, env=env,
+        parents = ["-p", parent] if parent else []
+        commit = git(root, "commit-tree", tree, *parents, env=env,
                      input=b"bb-code agent input snapshot\n").decode().strip()
         git(root, "worktree", "add", "--detach", str(destination), commit)
         return commit
@@ -214,7 +235,7 @@ class OpenCodeRunner:
         binary = find_binary()
         check_binary(binary)
         # Validate before creating a persisted run, then reserve one GPU task at a time.
-        git(root, "rev-parse", "--verify", "HEAD")
+        snapshot_parent(root)
         with self.lock:
             if self._closed:
                 raise ValueError("This runner is closed.")

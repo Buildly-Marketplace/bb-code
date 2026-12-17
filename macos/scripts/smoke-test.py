@@ -17,6 +17,7 @@ import urllib.request
 parser = argparse.ArgumentParser()
 parser.add_argument('app', type=Path)
 parser.add_argument('--ollama')
+parser.add_argument('--unborn', action='store_true', help='Exercise the agent before the first commit')
 parser.add_argument('--native', action='store_true', help='Launch the actual SwiftUI app through LaunchServices')
 parser.add_argument('--report-dir', type=Path)
 parser.add_argument('--model', default='qwen3.5:9b')
@@ -42,8 +43,9 @@ with tempfile.TemporaryDirectory(prefix='bb-code-mac-smoke-') as temp:
     (root / 'test_calculator.py').write_text(
         'import unittest\nfrom calculator import add\nclass Tests(unittest.TestCase):\n'
         '    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n')
-    git_run('add', '.')
-    git_run('commit', '-qm', 'fixture')
+    if not args.unborn:
+        git_run('add', '.')
+        git_run('commit', '-qm', 'fixture')
     if args.ollama:
         (root / '.bb').mkdir()
         (root / '.bb/settings.json').write_text(json.dumps({'provider': 'ollama', 'ollama_url': args.ollama, 'model': args.model}))
@@ -115,6 +117,9 @@ with tempfile.TemporaryDirectory(prefix='bb-code-mac-smoke-') as temp:
             assert result['status'] == 'completed', result
             assert result['details']['recovered_tool_errors'] >= 1, result
             assert result['files_changed'] == ['calculator.py']
+            if args.unborn:
+                assert not git_run('branch', '--list').stdout
+                assert not git_run('ls-files').stdout
             assert (Path(result['details']['worktree']) / 'calculator.py').read_text() == 'def add(a, b):\n    return a + b\n'
             assert (root / 'calculator.py').read_text() == original
             print('PASS: Alderaan failed check → approved edit → passing check, recovered classification, source unchanged', flush=True)

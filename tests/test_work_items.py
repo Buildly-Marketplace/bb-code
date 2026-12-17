@@ -181,3 +181,43 @@ def test_invalid_links_are_not_rendered(bad):
     from bb_code.labs_client import github_issue_link
 
     assert github_issue_link({"github_issue_url": bad, "metadata": "{invalid"}) is None
+
+
+def test_report_linked_issue_only_after_verification(monkeypatch, tmp_path):
+    from bb_code import labs, labs_client, labs_oauth, work_items
+    from urllib import request
+    issue = 'bababa00-1234-1234-1234-123456789abc'
+    row = dict(product_uuid='p1', issue_uuid=issue, status='open')
+    monkeypatch.setattr(labs, 'config', lambda root: dict(product_id='p1', base_url=labs_oauth.ISSUER))
+    monkeypatch.setattr(labs_oauth, 'token', lambda: 'fixture')
+    comments = []
+    monkeypatch.setattr(labs_client, 'get_json', lambda base, token, path, params:
+                        {'data': comments if path.endswith('/comments') else row})
+    opener = MagicMock()
+    monkeypatch.setattr(request, 'build_opener', lambda *args: opener)
+    def resolve(passed):
+        return work_items.report_tested_issue(tmp_path, summary="Tests passed", product_id='p1', issue_id=issue,
+                                               expected_status='open', tests_passed=passed)
+    with pytest.raises(ValueError, match='tests'):
+        resolve(False)
+    row['product_uuid'] = 'p2'
+    with pytest.raises(ValueError, match='linked product'):
+        resolve(True)
+    row.update(product_uuid='p1', status='closed')
+    with pytest.raises(ValueError, match='changed'):
+        resolve(True)
+    opener.open.assert_not_called()
+    row['status'] = 'open'
+    with pytest.raises(ValueError, match='confirm'):
+        resolve(True)
+    def update(req, timeout):
+        import json
+        assert req.get_method() == 'POST' and req.full_url.endswith('/issues/' + issue + '/comments')
+        assert json.loads(req.data) == {'body': 'Tests passed'}
+        comments.append(json.loads(req.data))
+        return MagicMock()
+    opener.open.side_effect = update
+    assert resolve(True) == {'id': issue, 'reported': True}
+    opener.open.reset_mock()
+    assert resolve(True)['reported']
+    opener.open.assert_not_called()

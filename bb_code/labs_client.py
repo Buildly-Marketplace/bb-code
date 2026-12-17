@@ -160,7 +160,10 @@ def fetch(base: str, token: str, kind: str, product_id: str = '', limit: int = 2
         row = {'id':identifier, 'title':text(item.get('title') or item.get('name') or item.get('product_name') or identifier, 300),
                'description':text(item.get('description') or item.get('summary')), 'status':text(item.get('status'),100),
                'type':item_kind or kind, 'product_id':text(item.get('product_uuid') or item.get('product_id') or product_id,200)}
-        if kind in {'products', 'repositories'}: row['repositories'] = repositories(item)
+        if kind in {'products', 'repositories'}:
+            row['repositories'] = repositories(item)
+            row['organization_uuid'] = text(item.get('organization_uuid') or item.get('organization_id'), 200)
+            row['organization_name'] = text(item.get('organization_name'), 200)
         if kind == 'issues' and (link := github_issue_link(item)):
             row['github_issue_url'] = link
         rows.append(row)

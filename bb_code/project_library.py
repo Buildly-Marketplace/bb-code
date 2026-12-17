@@ -118,3 +118,40 @@ def _rename_exclusive(source, destination):
         if code in (errno.EEXIST, errno.ENOTEMPTY):
             raise ValueError('Destination already exists; nothing was overwritten')
         raise OSError(code, os.strerror(code))
+
+
+def initialize_project(folder: Path, *, create: bool) -> Path:
+    """Create a private local Git workspace without touching existing history."""
+    from .opencode_runner import git
+
+    if folder.is_symlink():
+        raise ValueError('Choose a real directory, not a symbolic link.')
+    root = folder.resolve()
+    with LOCK:
+        if create and root.exists():
+            raise ValueError('That folder already exists. Open it or initialize it separately.')
+        base = root.parent if create else root
+        if not base.is_dir():
+            raise ValueError('Choose an existing parent folder.')
+        if any(os.path.lexists(p / '.git') for p in (base, *base.parents)):
+            raise ValueError('Already inside a Git repository. Open its root or choose a different location.')
+        if any(os.environ.get(k) for k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE')):
+            raise ValueError('Clear the Git directory and index overrides before initializing a repository.')
+        if (base / 'HEAD').is_file() and (base / 'objects').is_dir():
+            raise ValueError('Choose a folder outside the bare repository.')
+        if create:
+            root.mkdir()
+        try:
+            git(root, 'init', '--quiet', '--initial-branch=main')
+            info = root / '.git/info'
+            info.mkdir(exist_ok=True)
+            with (info / 'exclude').open('a', encoding='utf-8') as exclude:
+                exclude.write('\n# Buildly Code local workspace\n/.bb/\n')
+        except (OSError, ValueError):
+            if create:
+                try:
+                    root.rmdir()  # Only remove an empty directory created by this call.
+                except OSError:
+                    pass
+            raise
+        return root

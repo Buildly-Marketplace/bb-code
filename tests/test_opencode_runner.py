@@ -513,3 +513,46 @@ def test_printed_calls_are_not_execution(runner, repo):
     assert result["status"] == "needs_review"
     assert result["details"]["printed_call_continuations"] == 2
     assert not result["details"]["tools"]
+
+
+def test_agent_starts_in_empty_repository(tmp_path, fake_binary):
+    root = tmp_path / 'empty'
+    root.mkdir()
+    git(root, 'init', '-q')
+    branch = git(root, 'symbolic-ref', 'HEAD')
+    agent = OpenCodeRunner(root / '.bb/runs.json')
+    try:
+        run = agent.start(root, 'fix', AgentSettings())
+        wait_for(agent, run['id'], lambda r: bool(r['details'].get('permissions')))
+        agent.reply(run['id'], 'per_edit', 'once')
+        result = wait_for(agent, run['id'], lambda r: r['status'] in {'completed','failed'})
+        assert result['status'] == 'completed'
+        assert result['files_changed'] == ['calculator.py']
+        assert 'new file mode' in result['details']['diff']
+        assert not (root / 'calculator.py').exists()
+        assert git(root, 'symbolic-ref', 'HEAD') == branch
+        assert git(root, 'branch', '--list') == b''
+        assert not (root / '.git/index').exists()
+    finally:
+        agent.close()
+
+
+def test_first_snapshot_preserves_staged_and_ignored_files(tmp_path):
+    root = tmp_path / 'new'
+    root.mkdir()
+    git(root, 'init', '-q')
+    (root / '.gitignore').write_text('*.secret\n')
+    (root / 'one').write_text('staged')
+    git(root, 'add', 'one')
+    (root / 'one').write_text('working')
+    (root / 'two').write_text('new')
+    (root / 'private.secret').write_text('ignored')
+    tree = root / '.bb/task/worktree'
+    base = snapshot(root, tree)
+    assert (tree / 'one').read_text() == 'working'
+    assert (tree / 'two').read_text() == 'new'
+    assert not (tree / 'private.secret').exists()
+    assert not (tree / '.bb').exists()
+    assert git(root, 'show', ':one') == b'staged'
+    assert git(root, 'branch', '--list') == b''
+    assert collect_diff(tree, base) == ([], '')

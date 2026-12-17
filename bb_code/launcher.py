@@ -58,6 +58,10 @@ def main(argv=None):
         index=values.index('--');command=values[index+1:];values=values[:index]
     parser=argparse.ArgumentParser(prog='bcode',description='Buildly Code — open a folder as a project.')
     parser.add_argument('folder',nargs='?',default='.',help='Project folder (default: current directory)')
+    actions=parser.add_mutually_exclusive_group()
+    actions.add_argument('--new', action='store_true', help='Create a new folder and local Git repository on main')
+    actions.add_argument('--init', action='store_true', help='Initialize local Git in an existing project folder')
+    parser.add_argument('--init-only', action='store_true', help='Skip opening after --new or --init')
     modes=parser.add_mutually_exclusive_group()
     modes.add_argument('--app',action='store_true',help='Open the native Mac app')
     modes.add_argument('--web',action='store_true',help='Serve the browser workspace')
@@ -68,9 +72,21 @@ def main(argv=None):
     from . import __version__
     parser.add_argument('--version',action='version',version='Buildly Code '+__version__)
     args=parser.parse_args(values)
-    root=Path(args.folder).expanduser().resolve()
-    if not root.is_dir():parser.error(f'Not a project folder: {root}')
     if command and not args.cli:parser.error('Use --cli to run a terminal command after --')
+    root=Path(args.folder).expanduser()
+    if args.new or args.init:
+        from .project_library import initialize_project
+        try:
+            root=initialize_project(root, create=args.new)
+        except (ValueError, OSError) as exc:
+            parser.error(str(exc))
+        if args.init_only:
+            print(f'Created local Git repository on main in {root}')
+            return
+    elif args.init_only:
+        parser.error('--init-only requires --new or --init')
+    root=root.resolve()
+    if not root.is_dir():parser.error(f'Not a project folder: {root}')
     if args.cli:return terminal(root,command)
     app=native_app() if sys.platform=='darwin' else None
     if args.app or (app and not args.web):

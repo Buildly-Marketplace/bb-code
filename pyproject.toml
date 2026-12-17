@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "buildly-code"
-version = "0.8.1"
+version = "0.9.1"
 description = "Buildly Marketplace local-first coding workspace, AI assistant, and cloud-native diagnostics tool."
 readme = "README.md"
 requires-python = ">=3.11"

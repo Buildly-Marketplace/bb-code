@@ -21,14 +21,14 @@ def labs_api():
             if self.headers.get('Authorization') != 'Bearer fixture-token':
                 self.send_response(401);self.end_headers();self.wfile.write(b'private auth failure');return
             if parsed.path.endswith('/products'):
-                data=[{'uuid':'p1','name':'Fixture product','metadata':{'github_repo_url':'https://github.com/example/repo'}},
-                      {'uuid':'p2','name':'Other product'}]
+                data=[{'uuid':'p1','organization_uuid':'org1','organization_name':'Alpha','name':'Fixture product','metadata':{'github_repo_url':'https://github.com/example/repo'}},
+                      {'uuid':'p2','organization_uuid':'org2','organization_name':'Beta','name':'Other product'}]
             elif parsed.path.endswith('/backlog'):
                 data=[{'uuid':'f1','type':'feature','title':'Add <script>bad()</script> export','description':'Export rows'},
                       {'uuid':'i1','type':'issue','title':'Fix saving','github_issue_url':'https://github.com/example/repo/issues/42'}]
             elif parsed.path.endswith('/punchlist'): data=[{'id':'pl1','product_uuid':'p1','title':'Fix toolbar'}]
             else: data=[{'uuid':'t1','title':'Prepare launch'}]
-            body=json.dumps({'data':data,'meta':{'has_more':True,'total':50}}).encode()
+            body=json.dumps({'data':data,'meta':{'has_more':not parsed.path.endswith('/products'),'total':50}}).encode()
             self.send_response(200);self.send_header('Content-Type','application/json');self.send_header('Content-Length',str(len(body)));self.end_headers();self.wfile.write(body)
     server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
     thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
@@ -182,3 +182,40 @@ def test_manager_auth_headers(monkeypatch, base, dual):
 
     monkeypatch.setattr(labs_client, 'build_opener', lambda *args: Peer())
     assert labs_client.get_json(base, 'fixture-token', 'products', {}) == {}
+
+
+def test_organization_options():
+    rows = [
+        {'organization_uuid': '12345678-1234-5678-1234-567812345678', 'organization_name': 'Org A'},
+        {'organization_uuid': '87654321-4321-4321-4321-432187654321', 'organization_name': 'Org B'},
+        {'organization_uuid': '12345678-1234-5678-1234-567812345678', 'organization_name': ''},
+        {'organization_uuid': ''},
+        {'organization_uuid': '12345678-1234-5678-1234-567812345678'},
+        {'organization_uuid': '87654321-4321-4321-4321-432187654321', 'organization_name': 'Org B'},
+    ]
+
+    expected = [
+        {'id': '12345678-1234-5678-1234-567812345678', 'name': 'Org A'},
+        {'id': '87654321-4321-4321-4321-432187654321', 'name': 'Org B'},
+        {'id': '', 'name': 'Unspecified'},
+    ]
+
+    assert labs.organization_options(rows) == expected
+
+
+def test_folder_organization_binding(tmp_path, labs_api, monkeypatch):
+    base, _ = labs_api
+    monkeypatch.setenv('LABS_API_TOKEN', 'fixture-token')
+    labs.save(tmp_path, {'base_url': base})
+    query = {'kind': 'products', 'group_by_organization': True}
+    assert labs.browse(tmp_path, query)['items'] == []
+    page = labs.browse(tmp_path, dict(query, organization_id='org2'))
+    assert [row['id'] for row in page['items']] == ['p2']
+    link = dict(product_id='p2', organization_id='org2')
+    labs.save(tmp_path, link)
+    with pytest.raises(ValueError, match='selected organization'):
+        labs.save(tmp_path, dict(link, organization_id='org1'))
+    assert labs.config(tmp_path)['organization_id'] == 'org2'
+    assert labs.config(tmp_path)['product_id'] == 'p2'
+    assert not labs.config(tmp_path/'other')['organization_id']
+    assert not labs.save(tmp_path, {'product_id': ''})['organization_id']

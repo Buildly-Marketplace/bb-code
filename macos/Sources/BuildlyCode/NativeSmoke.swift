@@ -6,6 +6,29 @@ import WebKit
 @MainActor
 enum NativeSmoke {
     static var started = false
+    // Live OAuth QA requires browser consent. Report counts only.
+    private static func checkLabs(_ web: WKWebView, output: URL) async throws {
+        func waitFor(_ condition: String, _ stage: String, seconds: Int = 25) async throws {
+            for _ in 0..<(seconds * 2) {
+                if try await web.evaluateJavaScript("Boolean(" + condition + ")") as? Bool == true { return }
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+            throw NSError(domain: "NativeSmoke", code: 3, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for " + stage])
+        }
+        _ = try await web.evaluateJavaScript("document.querySelector('[title=ProductLabs]').click()")
+        try await waitFor("document.querySelector('#labsDialog').open && !document.querySelector('#labsAuth').hidden", "ProductLabs")
+        _ = try await web.evaluateJavaScript("document.querySelector('#labsLogin').click()")
+        try await waitFor("document.querySelector('#labsLogin').textContent === 'Sign out'", "browser consent", seconds: 305)
+        _ = try await web.evaluateJavaScript("document.querySelector('[data-labs-kind=products]').click()")
+        try await waitFor("document.querySelector('#labsItems [data-labs-link]')", "products")
+        let products = try await web.evaluateJavaScript("document.querySelectorAll('#labsItems [data-labs-link]').length") as? Int ?? 0
+        _ = try await web.evaluateJavaScript("document.querySelector('#labsItems [data-labs-item]').click(); document.querySelector('[data-labs-kind=issues]').click()")
+        try await waitFor("document.querySelector('#labsItems [data-labs-item]') && !document.querySelector('#labsItems [data-labs-link]')", "issues")
+        let issues = try await web.evaluateJavaScript("document.querySelectorAll('#labsItems [data-labs-item]').length") as? Int ?? 0
+        let report: [String: Any] = ["nativeWebKit": true, "products": products, "issues": issues, "passed": products > 0 && issues > 0]
+        try JSONSerialization.data(withJSONObject: report).write(to: output, options: .atomic)
+    }
+
     static func inspect(_ web: WKWebView) {
         let args = CommandLine.arguments
         guard !started, let i = args.firstIndex(of: "--ui-smoke-output"), args.count > i + 1 else { return }
@@ -20,6 +43,10 @@ enum NativeSmoke {
                     try await Task.sleep(nanoseconds: 500_000_000)
                 }
                 guard ready else { throw NSError(domain: "NativeSmoke", code: 1, userInfo: [NSLocalizedDescriptionKey: "Workspace UI did not become ready"]) }
+                if args.contains("--productlabs-smoke") {
+                    try await checkLabs(web, output: output)
+                    return
+                }
                 _ = try await web.evaluateJavaScript("document.querySelector('[data-view=settings]').click()")
                 var report: [String: Any] = [:]
                 for _ in 0..<40 {
