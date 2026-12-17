@@ -55,3 +55,15 @@ def test_reading_run_history_creates_no_files(tmp_path):
 
     run = panel.start_run("task", "local")
     assert [item["id"] for item in panel.list_runs()] == [run["id"]]
+
+
+def test_large_brief_survives_clarification_rounds(tmp_path):
+    brief = 'Build a project. ' + 'x' * 7800 + ' Stop after phase one.'
+    runs = [dict(id=str(i), started_at=str(i), status='completed',
+                 details={'repository':str(tmp_path), 'task':brief if not i else f'choice {i}'},
+                 summary='Question? ' * 300) for i in range(9)]
+    text, sources = project_context(tmp_path, runs)
+    assert brief in text and 'choice 8' in text
+    assert text.index(brief) < text.index('choice 8')
+    assert 'run:0' in sources and 'run:8' in sources
+    assert len(text) < 22000

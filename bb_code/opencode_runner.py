@@ -7,6 +7,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -29,6 +30,14 @@ from .run_panel import get_run_panel
 from .settings import AgentSettings
 
 TERMINAL = {"completed", "needs_review", "failed", "cancelled"}
+
+
+def promises_edit(text: str) -> bool:
+    return bool(re.search(
+        r"\b(?:I['’]ll|I will|let me|I['’]m going to)\s+(?:now\s+)?"
+        r"(?:(?:start|begin|proceed)\s+(?:(?:by|with|to)\s+)?)?"
+        r"(?:creat|implement|initializ|build|writ|edit|fix|modif|scaffold|updat)\w*\b",
+        text, re.I))
 
 
 class RunCancelled(Exception):
@@ -244,7 +253,7 @@ class OpenCodeRunner:
             context, context_sources = project_context(root, self.store.list_runs())
             run = self.store.start_run(task[:120], "opencode", {"task": task, "repository": str(root),
                 "model": settings.model, "model_provider": settings.provider, "runtime_version": SUPPORTED_VERSION, "approval_mode": "ask", "context_sources": context_sources})
-            control = {"review": is_review(task), "answer_phase": False, "inspection_tools": [], "context": context, "stop": threading.Event(), "proc": None, "session": None,
+            control = {"review": is_review(task), "answer_phase": False, "inspection_tools": [], "context": context, "sources": context_sources, "stop": threading.Event(), "proc": None, "session": None,
                        "thread": None, "api_lock": threading.Lock(), "process_lock": threading.Lock()}
             self.active[run["id"]] = control
             thread = threading.Thread(target=self._execute, args=(run["id"], root, task, config, binary, control, settings), daemon=True)
@@ -343,7 +352,18 @@ class OpenCodeRunner:
                     return
                 self._request(control, "POST", f"/session/{session['id']}/prompt_async", json={
                     "agent": "bb-code", "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
-                    "parts": [{"type": "text", "text": task}, {"type": "text", "text": inspection_context(control["context"], str(root), str(worktree), readonly=control["review"])}]})
+                    "parts": [{"type": "text", "text": task}, {"type": "text", "text": inspection_context(control["context"], str(root), str(worktree), readonly=control["review"])}]
+                    + ([{"type": "text", "text": (
+                        "Latest user message (takes precedence over history):\n" + task +
+                        "\nIf this answers earlier questions, apply the user's decisions across turns to the original task. "
+                        "Only explicit user choices are confirmed. Never turn a broad preference into a specific license "
+                        "or an unapproved dependency. Use requested placeholders for open decisions. "
+                        "Do not repeat answered questions. Respect phase boundaries and approval requirements. "
+                        "For an authorized implementation, use the edit tools now, starting with one small file. "
+                        "Use relative filenames only, never /worktree or another checkout. "
+                        "When the user requested a license placeholder, write a placeholder only. "
+                        "If blocked, name only the remaining blocker. Do not end with a promise to start."
+                    )}] if not control["review"] and len(task) <= 1500 and any(source.startswith("run:") for source in control["sources"]) else [])})
             self.store.update_run(run_id, progress_message="Agent running")
             deadline = time.monotonic() + int(os.getenv("BB_CODE_AGENT_TIMEOUT", "1800"))
             empty_idle = 0
@@ -433,6 +453,16 @@ class OpenCodeRunner:
                             result_text = "The model stopped without a final answer after recovery attempts. The task is incomplete; inspect retained tool results and any partial changes."
                             self._details(run_id, verification="No final answer was produced. Task completion is unverified.")
                             break
+                        if (not control["review"] and not tools and "?" not in final_text
+                                and promises_edit(final_text)):
+                            if self._continue_response(run_id, control, sid, config, "promised_edit"):
+                                control["continued_response"] = response_key
+                                empty_idle = 0
+                                continue
+                            result_status = "needs_review"
+                            result_text = "The model promised edits but ran no tools. No implementation was verified."
+                            self._details(run_id, verification=result_text)
+                            break
                         if not control["review"] and not tools and unexecuted_calls(final_text):
                             if self._continue_response(run_id, control, sid, config, "printed_calls"):
                                 control["continued_response"] = response_key
@@ -512,6 +542,9 @@ class OpenCodeRunner:
         attempts = control.get("response_continuations", 0)
         guidance = ("You printed JSON instead of making tool calls. Nothing ran. Use the runtime's tool interface and wait for approval. "
                     if reason == "printed_calls" else "")
+        if reason == "promised_edit":
+            guidance = ("You described edits but made no tool calls. Follow the user's scope and approval limits. "
+                        "Perform the first authorized edit using the runtime tool now or state the concrete blocker.")
         if attempts >= 2:
             return False
         with control["api_lock"]:
@@ -520,9 +553,9 @@ class OpenCodeRunner:
             self._request(control, "POST", f"/session/{sid}/prompt_async", json={
                 "agent": "bb-answer" if control["answer_phase"] else "bb-code",
                 "model": {"providerID": "bb-code", "modelID": config["model"].split("/", 1)[1]},
-                "parts": [{"type": "text", "text": guidance + "Your previous response was interrupted (" + reason + "). Continue the same task from the existing workspace and completed tool results. Do not restart or repeat completed operations. Inspect current state before retrying any interrupted edit. Make only the next small focused edit per tool call, not a full-file rewrite; run relevant tests. Keep explanations brief. If this is an answer-only session, give a concise final answer now without tools."}]})
+                "parts": [{"type": "text", "text": guidance if reason == "promised_edit" else guidance + "Your previous response was interrupted (" + reason + "). Continue the same task from the existing workspace and completed tool results. Do not restart or repeat completed operations. Inspect current state before retrying any interrupted edit. Make only the next small focused edit per tool call, not a full-file rewrite; run relevant tests. Keep explanations brief. If this is an answer-only session, give a concise final answer now without tools."}]})
         control["response_continuations"] = attempts + 1
-        key = {"length": "length_continuations", "stream_timeout": "stream_continuations", "empty_response": "empty_continuations", "printed_calls": "printed_call_continuations"}[reason]
+        key = {"promised_edit": "promised_edit_continuations", "length": "length_continuations", "stream_timeout": "stream_continuations", "empty_response": "empty_continuations", "printed_calls": "printed_call_continuations"}[reason]
         control[key] = control.get(key, 0) + 1
         self._details(run_id, response_continuations=attempts + 1, **{key: control[key]})
         self.store.update_run(run_id, progress_message="Resuming interrupted model response (" + str(attempts + 1) + "/2)")

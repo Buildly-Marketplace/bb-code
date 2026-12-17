@@ -80,6 +80,10 @@ class Handler(BaseHTTPRequestHandler):
                 if state["agent"]!="bb-answer":parts.append({"type":"tool","callID":"missing-path","tool":"read","state":{"status":"error","input":{"filePath":"modern/settings.py"},"error":"Error: File not found: modern/settings.py"}})
                 return self.send(200,[{"info":info,"parts":parts}])
             if state["task"]=="Implement printed calls":state["printed"]=True
+            if state["task"]=="Implement promise":state["promise"]=True
+            if state.get("promise") and state["approved"]:
+                info.update(id="msg_"+str(state["prompts"]),finish="stop",time={"completed":1})
+                return self.send(200,[{"info":info,"parts":[{"type":"text","text":"I’ll proceed with implementing the project."}]}])
             if state.get("printed") and state["approved"]:
                 info.update(id="msg_"+str(state["prompts"]),finish="stop",time={"completed":1})
                 return self.send(200,[{"info":info,"parts":[{"type":"text","text":json.dumps([{"name":"bash","arguments":{"command":"pwd"}}])}]}])
@@ -556,3 +560,25 @@ def test_first_snapshot_preserves_staged_and_ignored_files(tmp_path):
     assert git(root, 'show', ':one') == b'staged'
     assert git(root, 'branch', '--list') == b''
     assert collect_diff(tree, base) == ([], '')
+
+
+def test_promise_without_tools_is_incomplete(runner, repo):
+    run = runner.start(repo, "Implement promise", AgentSettings())
+    wait_for(runner, run["id"], lambda r: r["details"].get("permissions"))
+    runner.reply(run["id"], "per_edit", "once")
+    result = wait_for(runner, run["id"], lambda r: r["status"] in {"completed", "failed", "needs_review"})
+    assert result["status"] == "needs_review"
+    assert result["details"]["promised_edit_continuations"] == 2
+
+
+def test_clarification_is_last_and_brief_retained(runner, repo):
+    brief = "Build a project " + "x" * 7800 + " Stop after Phase 1."
+    previous = runner.store.start_run("Setup", "opencode", {"repository": str(repo), "task": brief})
+    runner.store.update_run(previous["id"], status="completed", summary="Which database?")
+    run = runner.start(repo, "SQLite with WAL", AgentSettings())
+    waiting = wait_for(runner, run["id"], lambda r: r["details"].get("permissions"))
+    events = (Path(waiting["details"]["worktree"]).parent / "protocol.jsonl").read_text().splitlines()
+    prompt = next(json.loads(e)[2] for e in events if json.loads(e)[1].endswith("/prompt_async"))
+    assert brief in prompt["parts"][1]["text"]
+    assert "SQLite with WAL" in prompt["parts"][-1]["text"]
+    runner.cancel(run["id"])
