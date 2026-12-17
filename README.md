@@ -614,3 +614,15 @@ Supply an ordered JSON list of new sibling modules. Optional `calls` lists targe
 ```
 
 The pilot reads nearby Python declarations, simple SQLite table definitions and the field structure of explicitly named examples/*.json files without importing project code, asks the model for pytest cases and probes them against a deliberately broken module. It checks for a missing implementation, then holds the cases fixed during bounded code repairs and reruns earlier harnesses. Use `--resume` only on a reviewed partial run. It trusts existing files, rechecks completed steps and preserves tests when retrying missing modules. Run the project's regular suite and independent integration checks before adopting changes. A generated harness can misunderstand the requirements.
+
+### Cross-module checks in Rust recovery plans
+
+A `bcode recover` step can generate a separate Rust integration harness from a behavior contract. Place it before the implementation steps. For example, include a test module in the candidate crate, then request its source with this step in the JSON plan.
+
+```json
+{"name":"access_flow","path":"src/access_flow.rs","integration":["owner::grant","dashboard::snapshot"],"goal":"Use a disposable in-memory fixture. Grant one field and assert the resulting dashboard includes it for the correct app only. Supply the fixture and public signatures here."}
+```
+
+Give the model the real public contracts and fixture instructions in the goal. This generation call receives neither the implementation draft nor its repair prompt. The checker expects qualified calls in the same Rust test and an assertion. This is a structural check. Review the assertions and run the test.
+
+Use a trusted verifier in an isolated disposable checkout. It receives the step name and must validate the harness, check the intended failure before implementation and execute the full suite for `--all`. Include at least one implementation step after an initially failing harness. The verifier must reject missing or skipped tests. Accepted harness files are frozen for subsequent steps in the run. Resume only reviewed candidates. Compiler diagnostics and recurring failures appear in the recovery log.

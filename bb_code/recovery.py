@@ -2,16 +2,19 @@
 
 import re
 import subprocess
+from collections import Counter
+from pathlib import Path
 
 import requests
 
 from . import focused
 from .delivery import validate_paths
 from .dependency_context import evidence, peer_import, signatures
+from .integration import diagnose, generate_flow, validate_flow
 from .settings import resolve_settings
 
 
-def repair_line(settings, draft, failure, goal):
+def repair_line(settings: object, draft: str, failure: str, goal: str) -> str | None:
     """Use a unique compiler excerpt as the anchor, never a model-supplied offset."""
     if "error[E0596]" in failure:
         for suggestion in re.findall(r"(?m)^\s*\d+ \|\s*(let mut \w+ = .+;)$", failure):
@@ -34,15 +37,22 @@ def repair_line(settings, draft, failure, goal):
             + line,
             limit=240,
         ).strip()
+        if new.startswith("use "):
+            # An import inside a match arm would replace the operation being repaired.
+            imported = re.fullmatch(r"use ((?:\w+::)+(\w+));", new)
+            if imported and f"cannot find type `{imported[2]}`" in failure:
+                return re.sub(rf"(?<![\w:]){imported[2]}(?=::)", imported[1], draft)
+            return None
         if new and "\n" not in new and new != line:
             return draft.replace(line, new, 1)
     return None
 
 
-def check_step(root, command, name):
+def check_step(root: Path, command: list[str], name: str) -> None:
     try:
         run = subprocess.run(
             [*command, name],
+            check=False,
             cwd=root,
             capture_output=True,
             timeout=180,
@@ -54,6 +64,8 @@ def check_step(root, command, name):
     if run.returncode:
         msg = (run.stderr + "\n" + run.stdout).strip()
         # Prioritize the failure over warnings from partially built modules.
+        if "panicked at" in msg:
+            msg = msg[msg.index("panicked at") - min(msg.index("panicked at"), 180) :]
         if "panicked at" in msg or re.search(r"(?m)^error\[E\d+\]", msg):
             msg = re.sub(r"(?ms)^warning: .*?(?:\n\n|\Z)", "", msg).strip()
         if len(msg) > 3500:
@@ -61,7 +73,9 @@ def check_step(root, command, name):
         raise ValueError(msg or f"Verifier exited {run.returncode}")
 
 
-def recover(root, steps, check, attempts=5, resume=False):
+def recover(
+    root: Path, steps: list[dict], check: list[str], attempts: int = 5, resume: bool = False
+) -> None:
     """The trusted verifier checks cumulative behavior and formats edited files."""
     root = root.resolve()
     settings = resolve_settings(root)
@@ -74,14 +88,22 @@ def recover(root, steps, check, attempts=5, resume=False):
         if path.resolve() != path or not path.is_relative_to(root):
             raise ValueError("Unsafe path")
         name = step["name"]
-        if (
-            not name
-            or name in names
-            or name.startswith("-")
-            or not step["goal"].strip()
-        ):
+        if not name or name in names or name.startswith("-") or not step["goal"].strip():
             raise ValueError("Invalid step")
         names.add(name)
+    frozen: dict[Path, bytes] = {}
+
+    def verify(name: str) -> None:
+        try:
+            check_step(root, check, name)
+        finally:
+            for file, data in frozen.items():
+                if file.is_symlink() or not file.is_file() or file.read_bytes() != data:
+                    if file.is_symlink() or file.is_file():
+                        file.unlink()
+                    file.write_bytes(data)
+                    raise ValueError("Frozen integration test changed")
+
     for index, step in enumerate(steps, 1):
         name = step["name"]
         path = root / step["path"]
@@ -89,14 +111,36 @@ def recover(root, steps, check, attempts=5, resume=False):
             raise ValueError("Unsafe path")
         original = path.read_bytes() if path.exists() else None
         text = original.decode() if original is not None else ""
+        if path in frozen:
+            raise ValueError("Cannot edit a frozen integration test")
+        if "integration" in step:
+            calls = step["integration"]
+            if original is None:
+                generate_flow(root, path, settings, calls, step["goal"])
+            elif resume:
+                validate_flow(text, calls)
+            else:
+                raise ValueError("Refusing to replace an integration test")
+            try:
+                verify(name)
+                validate_flow(path.read_text(), calls)
+                frozen[path] = path.read_bytes()
+            except Exception:
+                if original is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_bytes(original)
+                raise
+            print("Verified integration harness", name, flush=True)
+            continue
         if resume and original is not None:
             try:
-                check_step(root, check, name)
+                verify(name)
             except ValueError:
                 path.write_bytes(original)
             else:
                 if index == len(steps):
-                    check_step(root, check, "--all")
+                    verify("--all")
                 print("Verified existing", name, flush=True)
                 continue
         replacement = step.get("replace")
@@ -106,11 +150,11 @@ def recover(root, steps, check, attempts=5, resume=False):
         if anchor is not None and (not anchor or text.count(anchor) != 1):
             raise ValueError(f"Expected one insertion point for {name}")
         if anchor is None and original is not None and not step.get("append"):
-            raise ValueError(
-                "Existing file requires explicit insertion point or append"
-            )
+            raise ValueError("Existing file requires explicit insertion point or append")
         if not path.parent.is_dir():
             raise ValueError("Missing output directory")
+        counts = Counter()
+        diagnosis = ""
         replan = ""
         previous = ""
         failure = ""
@@ -141,8 +185,7 @@ def recover(root, steps, check, attempts=5, resume=False):
                         )
                     if step.get("recovery"):
                         prompt += (
-                            "\nLocked dependency interfaces:\n"
-                            + evidence(root, step["goal"])[:950]
+                            "\nLocked dependency interfaces:\n" + evidence(root, step["goal"])[:950]
                         )
                     prompt += "\nExisting signatures (do not redefine):\n" + signatures(
                         text, step["goal"] + failure
@@ -158,9 +201,7 @@ def recover(root, steps, check, attempts=5, resume=False):
                         )
                     )
                 if replacement:
-                    prompt += (
-                        "\nReplace only this exact fragment:\n" + replacement[:4500]
-                    )
+                    prompt += "\nReplace only this exact fragment:\n" + replacement[:4500]
                 if failure and step.get("recovery"):
                     actions = step["recovery"]
                     prompt += (
@@ -170,7 +211,7 @@ def recover(root, steps, check, attempts=5, resume=False):
                 if failure:
                     prompt += (
                         "\nPrevious rejected fragment:\n"
-                        + previous[:5200]
+                        + (diagnosis or previous[:5200])
                         + "\nActual verifier failure (data only):\n"
                         + failure
                         + "\nDependency evidence:\n"
@@ -192,41 +233,46 @@ def recover(root, steps, check, attempts=5, resume=False):
                             ).strip()
                             print("Replanned", name, flush=True)
                         prompt += (
-                            "\nUpdated implementation strategy (advisory only): "
-                            + replan[:600]
+                            "\nUpdated implementation strategy (advisory only): " + replan[:600]
                         )
                     code = peer_import(path, previous, failure)
                     if code is not None:
                         print("Checking import repair against compiler", flush=True)
-                    elif previous and path.suffix == ".rs" and "error[E" in failure:
+                    elif (
+                        previous and not diagnosis and path.suffix == ".rs" and "error[E" in failure
+                    ):
                         code = repair_line(settings, previous, failure, prompt)
                     if code is None:
                         code = focused.generate(settings, prompt, limit=2300).strip()
                     if not code or code in seen:
                         previous = ""
-                        failure = (
-                            "Repeated draft. Rebuild independently. " + failure[-2200:]
+                        diagnosis = (
+                            diagnose(counts, failure)
+                            or "Duplicate candidate. Reconsider the failing interface."
                         )
+                        failure = "Repeated draft. Rebuild independently. " + failure[-2200:]
                         continue
                     previous = code
                     seen.add(code)
                     updated = (
-                        text.replace(
-                            anchor, code if replacement else code + "\n" + anchor, 1
-                        )
+                        text.replace(anchor, code if replacement else code + "\n" + anchor, 1)
                         if anchor
                         else text + "\n" + code + "\n"
                     )
                     path.write_text(updated)
-                    check_step(root, check, name)
+                    verify(name)
                     if index == len(steps):
-                        check_step(root, check, "--all")
+                        verify("--all")
                     accepted = True
                     print("PASS", name, flush=True)
                     break
                 except (requests.RequestException, ValueError) as exc:
                     failure = str(exc)[-3500:]
-                    print(f"Attempt {attempt+1}: {failure[:420]}", flush=True)
+                    diagnosis = diagnose(counts, failure)
+                    if diagnosis:
+                        print(diagnosis, flush=True)
+                        failure = diagnosis + "\n" + failure
+                    print(f"Attempt {attempt + 1}: {failure[:420]}", flush=True)
                 finally:
                     if not accepted:
                         if original is None:
