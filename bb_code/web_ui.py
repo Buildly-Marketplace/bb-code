@@ -1294,7 +1294,15 @@ def chat_with_model(root: Path, payload: dict[str, Any], settings_root: Path | N
         token = usage.CONTEXT.set({'workspace':str(root),'source':mode})
         try:
             client = model_client_for_mode(settings, mode)
-            response = normalize_chat_response(client.generate(prompt))
+            if mode == "plan" and isinstance(client, OllamaClient):
+                from . import plan_retry
+
+                answer, retried = plan_retry.generate(client, prompt, message, continuity)
+                response = normalize_chat_response(answer)
+                if retried:
+                    response = "Retried with less context after a timeout. Verify file references.\n\n" + response
+            else:
+                response = normalize_chat_response(client.generate(prompt))
         finally:
             usage.CONTEXT.reset(token)
     except ModelError as exc:

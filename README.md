@@ -686,3 +686,14 @@ to move forward. Moving past the newest prompt restores the unsent draft.
 The composer recalls up to 200 sent prompts per project and task. Notes and
 imported handoffs are excluded. The general chat also restores advice replies.
 The agent button reads Start agent on a fresh task and Send for follow-ups.
+
+### Local Plan recovery
+
+In 0.9.5, an Ollama Plan request that times out after at most 90 seconds of
+waiting for a generation response retries once on the same model. The retry
+uses up to 4,096 context tokens, disables thinking, retains the current request
+and the last 1,600 characters of reference context, and omits the workspace
+snapshot. Bcode labels the result so you can check file references. Requests
+over 7,000 characters ask you to shorten the task instead of silently cutting
+requirements. This does not retry tool actions, switch providers, or interrupt
+the local GPU queue.

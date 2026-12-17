@@ -1,6 +1,6 @@
 name: Buildly Code
 slug: buildly-code
-version: 0.9.4
+version: 0.9.5
 summary: Local-first AI coding workspace with multi-repo, model, Kubernetes, and platform diagnostics.
 description: |
   Buildly Code is a Buildly Marketplace coding assistant and local web workspace. It provides

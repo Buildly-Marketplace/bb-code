@@ -30,3 +30,11 @@
 **Summary:** General advice and prompt recall are scoped by project and task. Return sends and Shift+Return inserts a line break. Browser interaction and installer checks passed. No cloud service required.
 
 ---
+
+## 2026-12-17 — Bounded local Plan retry
+
+**Files:** bb_code/plan_retry.py, bb_code/web_ui.py, tests/test_plan_retry.py
+
+**Summary:** Retry one timed-out local plan with a smaller prompt on the same model. A simulated timeout produced a real Alderaan recovery response.
+
+---
