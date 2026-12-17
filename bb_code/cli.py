@@ -741,6 +741,15 @@ def publish_staged(candidate: Path, github: str = typer.Option(...), base: str =
 
 
 
+@app.command("pilot")
+def pilot_command(plan: Path, python: Path, trusted: bool = False, resume: bool = False) -> None:
+    """Discover Python interfaces and generate pytest harnesses in a disposable checkout."""
+    if not trusted:
+        raise typer.BadParameter("Generated tests execute code. Use --trusted only in an isolated checkout.")
+    from .pilot import pilot
+    pilot(Path.cwd(), _json.loads(plan.read_text()), python.absolute(), resume)
+
+
 @app.command("accept")
 def acceptance_command(
     plan: Path, reports: Path,

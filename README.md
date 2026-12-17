@@ -602,3 +602,15 @@ The same reports are rechecked on `--resume`. Use a new directory when the
 contract changes. The model can reconsider its approach after two failed
 attempts. It cannot choose the check command. Tests and generated changes
 still execute locally with your permissions. Review the results before merge.
+
+### Local Python pilot
+
+For a disposable Python project, run `bcode pilot plan.json /absolute/path/to/isolated-python --trusted`. Configure local Ollama first. The interpreter or wrapper must support `-m pytest` and have the project dependencies. Use a sandbox with no secrets, network or writable source files for the test process. The CLI itself does **not** provide this isolation. It executes generated code and project test configuration.
+
+Supply an ordered JSON list of new sibling modules. Optional `calls` lists target functions that must appear as calls in the harness. Use `checks` to provide a separate test brief. Otherwise the model uses the implementation goal for both.
+
+```json
+[{"path":"maps/catalog.py","goal":"search(entries, query) returns matching names, case insensitive","calls":["search"]}]
+```
+
+The pilot reads nearby Python declarations, simple SQLite table definitions and the field structure of explicitly named examples/*.json files without importing project code, asks the model for pytest cases and probes them against a deliberately broken module. It checks for a missing implementation, then holds the cases fixed during bounded code repairs and reruns earlier harnesses. Use `--resume` only on a reviewed partial run. It trusts existing files, rechecks completed steps and preserves tests when retrying missing modules. Run the project's regular suite and independent integration checks before adopting changes. A generated harness can misunderstand the requirements.
