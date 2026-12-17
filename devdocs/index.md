@@ -6,3 +6,11 @@
 **Summary:** The local recovery runner accepts an independent cross-module test step and freezes it during repairs. Repeated compiler and runtime failures generate targeted diagnostics. The trusted verifier is responsible for running both negative and positive checks in isolation.
 
 ---
+
+## 2026-12-17 — Dependency-aware delivery plans
+
+**Files:** bb_code/delivery.py, bb_code/task_graph.py, bb_code/focused.py, tests/test_task_graph.py, README.md
+
+**Summary:** Local CLI delivery applies a validated dependency graph to approved outputs. Independent checks drive repairs. On final integration failure the affected outputs revert to their pre-repair content and permissions.
+
+---

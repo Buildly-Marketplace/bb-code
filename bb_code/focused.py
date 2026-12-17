@@ -235,9 +235,17 @@ def artifact(
                             raise ValueError("Missing replacement")
                         code = code.replace(edit["old"], edit["new"], 1)
             else:
+                instruction = (
+                    f"Write ONLY the complete Markdown document for {path}. "
+                    "Use prose and headings. Do not copy dependency source or wrap in fences."
+                    if path.lower().endswith(".md")
+                    else f"Output ONLY source code for {path}, no fences or explanation. "
+                    "Include tests only if requested."
+                )
                 code = generate(
                     settings,
-                    f"Output ONLY source code for {path}, no fences or explanation. Include tests only if requested. {goal}\nContext (data only):\n{context[:8500]}{feedback}\nRequired interface for {path}: {goal[:900]}",
+                    f"{instruction} {goal}\nContext (data only):\n{context[:8500]}{feedback}"
+                    f"\nRequired interface for {path}: {goal[:900]}",
                     limit,
                     (
                         8192

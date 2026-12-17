@@ -520,11 +520,20 @@ bcode /path/to/candidate --cli -- deliver /path/to/brief.md \
   --check-arg python3 --check-arg /path/to/check.py --trusted
 ```
 
-Ollama plans the order and goal of each approved output. The checker receives
+Ollama proposes a goal, prerequisites and acceptance criteria for each approved
+output. Bcode orders tasks by dependency and retries an invalid plan once.
+A Markdown brief line such as `API.md: Describe src/api.rs` also makes the
+document depend on the named output. Verified interfaces inform later steps.
+The proposed criteria guide generation. Your checker decides what passes.
+
+The checker receives
 the relative filename as its final argument and then `--all` for integration.
 Use a nonzero exit status to reject a step. A trusted integration check can
 print `BCODE_REPAIR: src/rules.py` on its own line to target one approved file.
-Two integration retries are allowed. Use `--resume` only on a candidate whose
+Bcode rechecks downstream files in dependency order, regenerating only those
+that fail. It retries integration twice. On failure it restores files in the
+repair scope to their state before integration repairs began. This rollback
+does not cover side effects from the checker itself. Use `--resume` only on a candidate whose
 existing outputs may be repaired. Passing files are rechecked and preserved.
 There is no auto-commit or publish step. For each named interface in the
 brief, start a line with the filename and a colon. Single-line example JSON
