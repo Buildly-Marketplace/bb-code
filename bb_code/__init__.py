@@ -1,3 +1,3 @@
 """Buildly Code: a local-first planning CLI."""
 
-__version__ = "0.9.2"
+__version__ = "0.9.3"

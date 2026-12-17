@@ -114,3 +114,23 @@ def projects() -> list[str]:
         return [
             path for (path,) in paths if Path(path).is_dir() and Path(path).resolve() == Path(path)
         ]
+
+
+def history(root: Path, thread: str, message: str = "", reply: str = "") -> list[tuple[str, str]]:
+    """Keep sent prompts separate from notes and imported handoffs."""
+    project = str(root.resolve())
+    with closing(_connect()) as db, db:
+        db.execute(
+            "CREATE TABLE IF NOT EXISTS messages(project TEXT, thread TEXT, prompt TEXT, reply TEXT)"
+        )
+        db.execute("CREATE INDEX IF NOT EXISTS chat_scope ON messages(project,thread)")
+        if message:
+            db.execute(
+                "INSERT INTO messages VALUES (?,?,?,?)",
+                (project, thread, message[:32000], reply[:64000]),
+            )
+        rows = db.execute(
+            "SELECT prompt,reply FROM messages WHERE project=? AND thread=? ORDER BY rowid DESC LIMIT 200",
+            (project, thread),
+        ).fetchall()
+        return rows[::-1]

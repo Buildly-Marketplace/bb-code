@@ -79,3 +79,12 @@ def test_plan_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     assert client._generate("test", False) == "ready"
     assert attempts[0]["think"] is True
     assert attempts[1] == {**attempts[0], "think": False}
+
+
+def test_prompt_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BB_CODE_DATA_DIR", str(tmp_path))
+    task_chats.history(tmp_path, "", "one", "answer")
+    task_chats.history(tmp_path, "", "two\nlines", "second")
+    assert task_chats.history(tmp_path, "named") == []
+    assert task_chats.history(tmp_path / "other", "") == []
+    assert task_chats.history(tmp_path, "") == [("one", "answer"), ("two\nlines", "second")]

@@ -677,3 +677,12 @@ rules.py: def attempts(): :: Initial budget | return 3
 Each section is generated and retried separately. An independent checker still
 needs to verify behavior. Structural and literal checks run again on repair and
 resume. A matching phrase alone cannot establish correctness.
+
+### Chat keyboard controls
+
+Return sends the current message. Shift+Return inserts a line break.
+Use Up on the first line to recall older prompts and Down on the last line
+to move forward. Moving past the newest prompt restores the unsent draft.
+The composer recalls up to 200 sent prompts per project and task. Notes and
+imported handoffs are excluded. The general chat also restores advice replies.
+The agent button reads Start agent on a fresh task and Send for follow-ups.

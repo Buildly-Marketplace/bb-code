@@ -22,3 +22,11 @@
 **Summary:** Human decisions remain explicit. ProductLabs tasks are pulled on demand, Alderaan is preferred and one-time API reviews require a confirmed brief. Per-section checks preserve named requirements across retries.
 
 ---
+
+## 2026-12-17 — 0.9.3 chat continuity
+
+**Files:** bb_code/static/composer.js, bb_code/web_ui.py, bb_code/task_chats.py, tests/test_task_chats.py
+
+**Summary:** General advice and prompt recall are scoped by project and task. Return sends and Shift+Return inserts a line break. Browser interaction and installer checks passed. No cloud service required.
+
+---

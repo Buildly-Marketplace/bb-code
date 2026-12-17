@@ -46,6 +46,7 @@
       addMessage('user',t.title+' · '+t.owner+' · '+t.stage);
       for(const [role,text] of t.entries) addMessage('user',role+'\n'+text);
     }
+    window.composerHistory.load(root,id,t?.entries||[]);
     renderAgentRuns();
   }
   async function load(path) {

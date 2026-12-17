@@ -2253,6 +2253,10 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     self._send_json(list_model_settings(session.settings_root, payload))
                 elif parsed.path == "/api/staged":
                     self._send_json(staged_panel.handle(root, payload, resolve_settings(session.settings_root)))
+                elif parsed.path == "/api/chat/history":
+                    if payload.get("root") != str(root):
+                        raise ValueError("Project changed")
+                    self._send_json({"messages":task_chats.history(root,str(payload.get("thread","")))})
                 elif parsed.path == "/api/tasks":
                     self._send_json({"tasks":task_chats.request(root,payload), "projects":task_chats.projects()})
                 elif parsed.path == "/api/task-window":
@@ -2264,6 +2268,8 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                     open_project_window(Path(destination))
                     self._send_json({"opened":True})
                 elif parsed.path == "/api/chat":
+                    if payload.get("root",str(root)) != str(root):
+                        raise ValueError("Project changed")
                     key = payload.get("thread")
                     if key:
                         if payload.get("root") != str(root):
@@ -2274,6 +2280,8 @@ def _make_handler(session: WorkspaceSession) -> type[BaseHTTPRequestHandler]:
                             if config.provider!="ollama" or urlparse(config.base_url).hostname!="alderaan.home":
                                 raise ValueError("Select Alderaan as Agent provider before sending this task")
                     result=chat_with_model(root, payload, session.settings_root)
+                    if "thread" in payload:
+                        task_chats.history(root,key or "",payload["message"],result.get("content","") if not key else "")
                     if key and result.get("content"):
                         for role,text in [("Human",payload["message"]),("AI",result["content"])]:
                             task_chats.tasks(root,dict(root=str(root),action="record",id=key,role=role,text=text[:64000]))
@@ -3674,7 +3682,9 @@ APP_HTML = r"""<!doctype html>
       const agent = state.mode === "agent";
       const busy = state.agentRuns.some(r => !agentTerminal.has(r.status));
       $("send").disabled = !state.root || state.sending || (agent && busy);
-      $("send").textContent = agent ? (busy ? "Agent running" : "Start agent") : "Send";
+      const continuing = window.composerHistory?.hasMessages() || state.agentRuns.some(r => r.details?.repository === state.root && (r.details.thread_id || "") === (window.taskMenu?.id || ""));
+      $("send").textContent = state.sending ? "Sending…" : agent && busy ? "Agent running" : agent && !continuing ? "Start agent" : "Send";
+      $("send").title = "Return to send · Shift+Return for a new line · ↑ ↓ recall prompts";
       $("prompt").placeholder = agent ? "Describe a task for this repository…" : "Ask for advice about this workspace…";
       $("approvalBadge").textContent = agent ? (state.agentRuns.some(r => r.details?.repository === state.root && !agentTerminal.has(r.status) && r.details?.approval_mode === "run") ? "Task approved" : "Ask before actions") : "Advice only";
     }
@@ -3763,6 +3773,7 @@ APP_HTML = r"""<!doctype html>
     async function sendMessage() {
       const message = $("prompt").value.trim();
       if (!message || $("send").disabled) return;
+      const draft = $("prompt").value;
       const mode = state.mode;
       const root = state.root;
       state.sending = true;
@@ -3774,7 +3785,8 @@ APP_HTML = r"""<!doctype html>
           body: JSON.stringify({message, mode, root, thread:window.taskMenu?.id || "", openFiles: state.openFiles})
         });
         if (root !== state.root) return;
-        $("prompt").value = "";
+        window.composerHistory?.sent(message);
+        if ($("prompt").value === draft) $("prompt").value = "";
         if (response.run) {
           state.agentRuns = [...state.agentRuns.filter(r => r.id !== response.run.id), response.run];
           renderAgentRuns();
@@ -4063,7 +4075,11 @@ APP_HTML = r"""<!doctype html>
     $("send").addEventListener("click", sendMessage);
     $("workspaceForm").addEventListener("submit", switchWorkspace);
     $("prompt").addEventListener("keydown", event => {
-      if ((event.metaKey || event.ctrlKey) && event.key === "Enter") sendMessage();
+      if (event.isComposing || event.keyCode === 229) return;
+      if (event.key === "Enter" && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        if (!event.repeat) sendMessage();
+      } else window.composerHistory?.recall(event);
     });
         document.addEventListener("keydown", event => {
             if (!(event.metaKey || event.ctrlKey)) return;
@@ -4097,6 +4113,7 @@ APP_HTML = r"""<!doctype html>
   <script src="/static/projects.js"></script>
   <script src="/static/mcp.js"></script>
   <script src="/static/labs.js"></script>
+  <script src="/static/composer.js"></script>
   <script src="/static/tasks.js"></script>
 </body>
 </html>
