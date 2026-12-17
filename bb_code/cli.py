@@ -741,6 +741,19 @@ def publish_staged(candidate: Path, github: str = typer.Option(...), base: str =
 
 
 
+@app.command("accept")
+def acceptance_command(
+    plan: Path, reports: Path,
+    check: Annotated[list[str], typer.Option("--check-arg")],
+    trusted: bool = False, resume: bool = False,
+) -> None:
+    """Generate acceptance fixtures and recovery plans before verified local edits."""
+    if not trusted:
+        raise typer.BadParameter("Review the checker and use a disposable checkout")
+    from .acceptance import run
+    run(Path.cwd(), _json.loads(plan.read_text()), check, reports, resume)
+
+
 @app.command("recover")
 def recover_command(
     plan: Path,

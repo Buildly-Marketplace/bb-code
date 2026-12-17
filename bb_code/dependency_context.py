@@ -43,7 +43,9 @@ def evidence(root, diagnostic=""):
                 r"[\w.+-]+", version
             ):
                 continue
-            if name.replace("-", "_") not in diagnostic:
+            if not re.search(
+                r"\b" + re.escape(name.replace("-", "_")) + r"\b", diagnostic
+            ):
                 continue
             hints.append(f"{name} locked at {version}")
             registry = Path.home() / ".cargo/registry/src"
@@ -54,7 +56,11 @@ def evidence(root, diagnostic=""):
                     continue
                 with lib.open(errors="replace") as handle:
                     for index, line in enumerate(handle):
-                        if re.match(r"^pub (?:async )?fn \w+", line):
+                        decl = re.match(r"^(\s*)pub (?:async )?fn (\w+)", line)
+                        if decl and (
+                            not decl[1]
+                            or re.search(r"\b" + re.escape(decl[2]) + r"\b", diagnostic)
+                        ):
                             hints.append(line.split("{")[0].strip()[:160])
                         if len(hints) >= 16 or index >= 4000:
                             break

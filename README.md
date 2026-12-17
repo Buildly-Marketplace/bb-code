@@ -570,3 +570,35 @@ verified edits intact. Other verifier side effects remain. Keep checks
 independent from generated code and do not allow a failing check to edit tests.
 After five unsuccessful attempts the command stops for review. It never commits
 or pushes changes.
+
+### Generate acceptance cases and recovery plans
+
+Use `bcode /path/to/disposable-copy --cli -- accept /path/to/steps.json /path/to/reports --trusted --check-arg python3 --check-arg /path/to/verify.py`.
+This local Ollama workflow extends the recover plan with a test contract.
+Optional input and output lists restrict the model to a finite vocabulary.
+
+```json
+[
+  {
+    "name": "limit",
+    "path": "src/limit.rs",
+    "goal": "Implement a public Rust function valid(n:u32)->bool accepting lengths 1 through 100",
+    "contract": "Input is a decimal length. Expected is yes or no. Include a boundary and a rejection.",
+    "inputs": ["0", "1", "99", "100", "101"],
+    "outputs": ["yes", "no"]
+  }
+]
+```
+
+The model supplies input and expected strings plus ordered repair suggestions.
+The trusted project verifier receives two arguments after the configured
+command, the external report directory and a stage. For `--red-limit`,
+read `limit.json`, independently check its cases and reject ineffective
+fixtures. For `limit`, run the generated cases against the edited candidate.
+For `--all`, run the regression suite. Exit zero only on success. Never
+evaluate fixture strings as code. Keep independent tests outside model control.
+
+The same reports are rechecked on `--resume`. Use a new directory when the
+contract changes. The model can reconsider its approach after two failed
+attempts. It cannot choose the check command. Tests and generated changes
+still execute locally with your permissions. Review the results before merge.

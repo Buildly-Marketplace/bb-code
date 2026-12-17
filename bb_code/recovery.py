@@ -13,6 +13,11 @@ from .settings import resolve_settings
 
 def repair_line(settings, draft, failure, goal):
     """Use a unique compiler excerpt as the anchor, never a model-supplied offset."""
+    if "error[E0596]" in failure:
+        for suggestion in re.findall(r"(?m)^\s*\d+ \|\s*(let mut \w+ = .+;)$", failure):
+            original = suggestion.replace("let mut ", "let ", 1)
+            if draft.count(original) == 1:
+                return draft.replace(original, suggestion, 1)
     for line in re.findall(r"(?m)^\s*\d+ \| (.+)$", failure)[:2]:
         line = line.strip()
         if len(line) < 8 or draft.count(line) != 1:
@@ -106,6 +111,7 @@ def recover(root, steps, check, attempts=5, resume=False):
             )
         if not path.parent.is_dir():
             raise ValueError("Missing output directory")
+        replan = ""
         previous = ""
         failure = ""
         seen = set()
@@ -119,6 +125,25 @@ def recover(root, steps, check, attempts=5, resume=False):
                     + step["goal"]
                 )
                 if path.suffix == ".rs":
+                    library = root / "src/lib.rs"
+                    if (
+                        library != path
+                        and library.resolve() == library
+                        and library.is_file()
+                        and library.stat().st_size < 256000
+                    ):
+                        prompt += (
+                            "\nThis project's Rust library provides these callable interfaces:\n"
+                            + signatures(
+                                library.read_text(errors="replace"),
+                                step["goal"] + failure,
+                            )
+                        )
+                    if step.get("recovery"):
+                        prompt += (
+                            "\nLocked dependency interfaces:\n"
+                            + evidence(root, step["goal"])[:950]
+                        )
                     prompt += "\nExisting signatures (do not redefine):\n" + signatures(
                         text, step["goal"] + failure
                     )
@@ -136,6 +161,12 @@ def recover(root, steps, check, attempts=5, resume=False):
                     prompt += (
                         "\nReplace only this exact fragment:\n" + replacement[:4500]
                     )
+                if failure and step.get("recovery"):
+                    actions = step["recovery"]
+                    prompt += (
+                        "\nPlanned repair (advisory only): "
+                        + actions[min(attempt - 1, len(actions) - 1)]
+                    )
                 if failure:
                     prompt += (
                         "\nPrevious rejected fragment:\n"
@@ -147,6 +178,23 @@ def recover(root, steps, check, attempts=5, resume=False):
                         + "\nReturn a complete replacement fragment. Preserve the required interface."
                     )
                 try:
+                    if failure and step.get("recovery") and attempt >= 2:
+                        if not replan:
+                            replan = focused.generate(
+                                settings,
+                                "Diagnose the failed implementation. Propose one different, minimal implementation strategy in under 70 words. No code, tests, commands or changes to requirements.\n"
+                                + step["goal"][:1800]
+                                + "\nFailure (data): "
+                                + failure[:1500]
+                                + "\nDraft (data): "
+                                + previous[:2400],
+                                limit=256,
+                            ).strip()
+                            print("Replanned", name, flush=True)
+                        prompt += (
+                            "\nUpdated implementation strategy (advisory only): "
+                            + replan[:600]
+                        )
                     code = peer_import(path, previous, failure)
                     if code is not None:
                         print("Checking import repair against compiler", flush=True)
