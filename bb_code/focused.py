@@ -9,7 +9,7 @@ from contextvars import ContextVar
 import requests
 
 from . import usage
-from .dependency_context import evidence
+from .dependency_context import evidence, peer_import
 from .gpu import lease
 
 progress = ContextVar("progress", default=None)
@@ -225,7 +225,7 @@ def artifact(
                     repaired = (
                         function_repair(settings, code, goal, failure)
                         if path.endswith(".py")
-                        else None
+                        else peer_import(target, code, failure)
                     )
                     if repaired:
                         code = repaired

@@ -547,3 +547,26 @@ use the lock.
 For focused delivery set `BB_CODE_GPU_DEFER=1` to give a different resident
 model four seconds before requesting a switch. This is a bounded courtesy
 delay because Ollama residency alone cannot identify an active job.
+
+### Recover a small edit in an existing file
+
+Use `bcode /path/to/disposable-copy --cli -- recover /path/to/steps.json --trusted --check-arg python3 --check-arg /path/to/verify.py` for a reviewed local plan. The command runs generated code through your verifier with your user permissions. Use a disposable checkout without credentials. Keep the plan and verifier outside the target checkout.
+
+Each JSON array entry names a check, a relative output path and a generation goal.
+An existing file requires one insertion mode. Use a unique literal `before` anchor,
+a unique literal `replace` fragment, or `"append": true` to extend the file.
+
+```json
+[
+  {"name":"parser","path":"src/parser.rs","goal":"Implement the parse function described in the API contract","before":"#[cfg(test)]"}
+]
+```
+
+The verifier receives the step name as its last argument. It must reject missing
+implementations, run cumulative assertions and exit nonzero on failure. The last
+step also runs the verifier with `--all`. Use `--resume` to recheck and skip
+passing steps. A failed attempt restores the target file, leaving earlier
+verified edits intact. Other verifier side effects remain. Keep checks
+independent from generated code and do not allow a failing check to edit tests.
+After five unsuccessful attempts the command stops for review. It never commits
+or pushes changes.

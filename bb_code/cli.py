@@ -741,6 +741,20 @@ def publish_staged(candidate: Path, github: str = typer.Option(...), base: str =
 
 
 
+@app.command("recover")
+def recover_command(
+    plan: Path,
+    check: Annotated[list[str], typer.Option("--check-arg")],
+    trusted: bool = False,
+    resume: bool = False,
+) -> None:
+    """Apply a reviewed JSON step plan in a disposable local candidate."""
+    if not trusted:
+        raise typer.BadParameter("Review the steps and verifier before using --trusted")
+    from .recovery import recover
+    recover(Path.cwd(), _json.loads(plan.read_text()), check, resume=resume)
+
+
 @app.command("deliver")
 def deliver_command(
     brief: Path,
