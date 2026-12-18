@@ -7,10 +7,14 @@ const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
     const errors=[]; page.on('pageerror', e => errors.push(e.message));
     await page.goto(process.env.BB_CODE_UI_URL || 'http://127.0.0.1:18799');
     await page.waitForFunction(() => Boolean(window.bbIDE?.editor())).catch(async error => {console.error('UI diagnostics:',errors,await page.locator('#status').textContent());throw error;});
+    await page.evaluate(() => window.initialWorkspaceLoad);
     await page.locator('#prompt').fill('Fix the calculator');
     await page.locator('#send').click();
     const chat = page.locator('#messages [data-chat-run]').first();
-    await chat.getByRole('button',{name:'Allow once',exact:true}).waitFor({timeout:20000});
+    await chat.getByRole('button',{name:'Allow once',exact:true}).waitFor({timeout:20000}).catch(async error => {
+      console.error('Approval diagnostics:', errors, await page.innerText('#status'), await page.innerText('#messages'));
+      throw error;
+    });
     await page.locator('#agentLiveStatus').getByText('Your approval is needed',{exact:true}).waitFor();
     if(!await page.locator('.editor').evaluate(n=>n.classList.contains('bottom-collapsed'))) throw Error('Activity panel opened without request');
     await page.locator('#agentLiveStatus').getByRole('button',{name:'Activity & changes',exact:true}).click();

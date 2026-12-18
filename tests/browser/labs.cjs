@@ -41,6 +41,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
  await page.waitForFunction(()=>document.querySelector('#labsPrevious').disabled===false);
  if(JSON.parse(calls[calls.length-1].postData()).offset!==25)throw Error('Pagination offset incorrect');
  await page.locator('#labsItems').getByRole('button',{name:'Add to agent prompt',exact:true}).click();
+ await page.locator("#labsDialog").waitFor({state:"hidden"});
  if(!(await page.locator('#prompt').inputValue()).includes('Export rows'))throw Error('Task context missing');
  if(await page.locator('#messages [data-chat-run]').count())throw Error('Task started without review');
  await page.getByTitle('ProductLabs',{exact:true}).click();

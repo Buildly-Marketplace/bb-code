@@ -26,7 +26,10 @@ from bb_code import labs_oauth
 from urllib.parse import urlsplit, parse_qs
 import requests, threading, time
 def fake_browser(url):
-    query=parse_qs(urlsplit(url).query)
+    login = parse_qs(urlsplit(url).query)
+    destination = urlsplit(login["next"][0])
+    assert destination.path == "/oauth/authorize" and not destination.netloc
+    query = parse_qs(destination.query)
     def consent():
         requests.post(query['redirect_uri'][0], params={'code':'fixture','state':query['state'][0]},
                       data={'approved':'true'}, timeout=5).raise_for_status()
